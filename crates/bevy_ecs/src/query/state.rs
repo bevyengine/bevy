@@ -21,6 +21,7 @@ use crate::entity::UniqueEntityEquivalentSlice;
 #[cfg(feature = "trace")]
 use alloc::format;
 use alloc::vec::Vec;
+use bevy_platform::collections::hash_map::Keys;
 use bevy_utils::prelude::DebugName;
 #[cfg(feature = "trace")]
 use bevy_utils::prelude::ShortName;
@@ -617,12 +618,61 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         if self.archetype_generation == world.archetypes().generation() {
             return;
         }
-        if self.component_access.required.is_clear() {
-            let archetypes = world.archetypes();
-            let old_generation =
-                core::mem::replace(&mut self.archetype_generation, archetypes.generation());
 
-            for archetype in &archetypes[old_generation..] {
+        let archetypes = world.archetypes();
+        let old_generation =
+            core::mem::replace(&mut self.archetype_generation, archetypes.generation());
+        let new_archetypes = &archetypes[old_generation..];
+
+        let required_components = if self.component_access.filter_sets.len() == 1 {
+            // When there's only 1 filter set (i.e. no `Or`) it's `with` set includes all the `required` components
+            // and also all the `With` filters which aren't in the `required` set but must be present on the
+            // potential archetype to match anyway.
+            self.component_access
+                .filter_sets
+                .first()
+                .unwrap()
+                .with
+                .iter()
+        } else {
+            self.component_access.required.iter()
+        };
+
+        // if there are required components, we can optimize by only iterating through archetypes
+        // that contain at least one of the required components
+        let mut potential_archetypes: Option<Keys<_, _>> = None;
+        for component_id in required_components {
+            let Some(component_archetypes) = world
+                .archetypes()
+                .component_index()
+                .get(&component_id)
+                .map(|index| index.keys())
+            else {
+                // At least 1 of the required components isn't in any of the archetypes
+                // so we know no archetypes will match this query
+                return;
+            };
+            if potential_archetypes.is_none()
+                || potential_archetypes
+                    .as_ref()
+                    .is_some_and(|potential_archetypes| {
+                        potential_archetypes.len() > component_archetypes.len()
+                    })
+            {
+                potential_archetypes = Some(component_archetypes);
+            }
+        }
+
+        if let Some(potential_archetypes) = potential_archetypes
+            && potential_archetypes.len() < new_archetypes.len()
+        {
+            for archetype_id in potential_archetypes {
+                // exclude archetypes that have already been processed
+                if *archetype_id < old_generation.0 {
+                    continue;
+                }
+                // SAFETY: get_potential_archetypes only returns archetype ids that are valid for the world
+                let archetype = &world.archetypes()[*archetype_id];
                 // SAFETY: The validate_world call ensures that the world is the same the QueryState
                 // was initialized from.
                 unsafe {
@@ -630,37 +680,13 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
                 }
             }
         } else {
-            // if there are required components, we can optimize by only iterating through archetypes
-            // that contain at least one of the required components
-            let potential_archetypes = self
-                .component_access
-                .required
-                .iter()
-                .filter_map(|component_id| {
-                    world
-                        .archetypes()
-                        .component_index()
-                        .get(&component_id)
-                        .map(|index| index.keys())
-                })
-                // select the component with the fewest archetypes
-                .min_by_key(ExactSizeIterator::len);
-            if let Some(archetypes) = potential_archetypes {
-                for archetype_id in archetypes {
-                    // exclude archetypes that have already been processed
-                    if archetype_id < &self.archetype_generation.0 {
-                        continue;
-                    }
-                    // SAFETY: get_potential_archetypes only returns archetype ids that are valid for the world
-                    let archetype = &world.archetypes()[*archetype_id];
-                    // SAFETY: The validate_world call ensures that the world is the same the QueryState
-                    // was initialized from.
-                    unsafe {
-                        self.new_archetype(archetype);
-                    }
+            for archetype in new_archetypes {
+                // SAFETY: The validate_world call ensures that the world is the same the QueryState
+                // was initialized from.
+                unsafe {
+                    self.new_archetype(archetype);
                 }
             }
-            self.archetype_generation = world.archetypes().generation();
         }
     }
 
