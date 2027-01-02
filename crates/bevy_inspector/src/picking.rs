@@ -1,11 +1,8 @@
-use bevy_camera::{
-    visibility::{InheritedVisibility, RenderLayers},
-    Camera, RenderTarget,
-};
+use bevy_camera::{visibility::RenderLayers, Camera};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     entity::Entity,
-    hierarchy::{ChildOf, Children},
+    hierarchy::ChildOf,
     message::MessageReader,
     query::With,
     resource::Resource,
@@ -17,13 +14,13 @@ use bevy_picking::{
     events::PointerState,
     hover::{HoverMap, PickingInteraction, PreviousHoverMap},
     mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
-    pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
+    pointer::{PointerAction, PointerButton, PointerId, PointerInput},
     Pickable, PickingSettings,
 };
 use bevy_platform::collections::{HashMap, HashSet};
-use bevy_ui::{ComputedNode, ComputedUiTargetCamera, Display, Node, UiGlobalTransform};
+use bevy_ui::{Display, Node};
 use bevy_ui_widgets::{DockChange, DockEdit, DockLeaf, DockPanelContent, DockTree, ValueChange};
-use bevy_window::{PrimaryWindow, Window};
+use bevy_window::Window;
 
 use crate::{
     entity_tree::{InspectorUi, TreeReveal},
@@ -35,21 +32,7 @@ use crate::{
 #[derive(SystemParam)]
 pub(crate) struct InspectorUiNodes<'w, 's> {
     inspector_ui: Query<'w, 's, Entity, With<InspectorUi>>,
-    pickables: Query<'w, 's, &'static Pickable>,
-    children: Query<'w, 's, &'static Children>,
     parents: Query<'w, 's, &'static ChildOf>,
-    nodes: Query<
-        'w,
-        's,
-        (
-            &'static ComputedNode,
-            &'static UiGlobalTransform,
-            &'static InheritedVisibility,
-            &'static ComputedUiTargetCamera,
-        ),
-    >,
-    cameras: Query<'w, 's, (&'static Camera, &'static RenderTarget)>,
-    primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
 }
 
 impl InspectorUiNodes<'_, '_> {
@@ -57,50 +40,6 @@ impl InspectorUiNodes<'_, '_> {
         core::iter::once(entity)
             .chain(self.parents.iter_ancestors(entity))
             .any(|entity| self.inspector_ui.contains(entity))
-    }
-
-    fn under(&self, location: &Location) -> bool {
-        self.inspector_ui
-            .iter()
-            .any(|root| self.blocks(root, location))
-    }
-
-    fn blocks(&self, entity: Entity, location: &Location) -> bool {
-        if self.pickables.get(entity) != Ok(&Pickable::IGNORE) {
-            return self.panel_under(entity, location);
-        }
-        self.children.get(entity).is_ok_and(|children| {
-            children
-                .iter()
-                .copied()
-                .any(|child| self.blocks(child, location))
-        })
-    }
-
-    fn panel_under(&self, panel: Entity, location: &Location) -> bool {
-        {
-            let Ok((node, transform, visibility, target)) = self.nodes.get(panel) else {
-                return false;
-            };
-            let Some((camera, render_target)) = target
-                .get()
-                .and_then(|camera| self.cameras.get(camera).ok())
-            else {
-                return false;
-            };
-            if !visibility.get()
-                || node.is_empty()
-                || render_target.normalize(self.primary_window.single().ok())
-                    != Some(location.target.clone())
-            {
-                return false;
-            }
-            let mut point = location.position * camera.target_scaling_factor().unwrap_or(1.0);
-            if let Some(viewport) = camera.physical_viewport_rect() {
-                point -= viewport.min.as_vec2();
-            }
-            node.contains_point(*transform, point)
-        }
     }
 }
 
@@ -318,10 +257,8 @@ pub(crate) enum Pick {
 }
 
 impl PickTargets<'_, '_> {
-    fn topmost(&self, hits: &[(f32, f32, Entity)], location: &Location) -> Option<Pick> {
-        if self.ui_nodes.under(location) {
-            return Some(Pick::Blocked);
-        }
+    fn topmost(&self, hits: &[(f32, f32, Entity)]) -> Option<Pick> {
+        let mut pick = None;
         for (.., entity) in hits {
             if self.windows.contains(*entity) {
                 continue;
@@ -334,13 +271,13 @@ impl PickTargets<'_, '_> {
                 continue;
             }
             if pickable.is_hoverable {
-                return Some(Pick::Entity(*entity));
+                pick.get_or_insert(Pick::Entity(*entity));
             }
             if pickable.should_block_lower {
-                return Some(Pick::Blocked);
+                return pick.or(Some(Pick::Blocked));
             }
         }
-        None
+        pick
     }
 }
 
@@ -380,7 +317,7 @@ pub(crate) fn pick_for_inspector(
                 .map(|(entity, hit)| (reported.order, hit.depth, *entity)),
         );
     }
-    let inputs: Vec<(PointerId, PointerAction, Location)> = inputs
+    let inputs: Vec<(PointerId, PointerAction)> = inputs
         .read()
         .filter(|input| {
             matches!(
@@ -392,7 +329,7 @@ pub(crate) fn pick_for_inspector(
                     | PointerAction::Scroll { .. }
             )
         })
-        .map(|input| (input.pointer_id, input.action, input.location.clone()))
+        .map(|input| (input.pointer_id, input.action))
         .collect();
 
     let active = visible
@@ -401,7 +338,7 @@ pub(crate) fn pick_for_inspector(
         && sources.sources.contains(&InspectorSource::Local);
     if !active {
         presses.picks.clear();
-        for (pointer, action, _) in inputs {
+        for (pointer, action) in inputs {
             match action {
                 PointerAction::Press(PointerButton::Primary) => presses.press(pointer, None),
                 PointerAction::Release(PointerButton::Primary) | PointerAction::Cancel => {
@@ -457,13 +394,13 @@ pub(crate) fn pick_for_inspector(
         hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
     }
 
-    for (pointer, action, location) in inputs {
+    for (pointer, action) in inputs {
         let under_pointer = hits.get(&pointer).map_or(&[][..], Vec::as_slice);
         // The mesh fallback costs a ray cast, so only the press and release ask for it; a hover
         // hint only needs what the backends already reported.
         let pressed_entity = |meshes: &mut MeshFallback| {
             targets
-                .topmost(under_pointer, &location)
+                .topmost(under_pointer)
                 .unwrap_or_else(|| meshes.nearest(pointer).map_or(Pick::Nothing, Pick::Entity))
         };
         match action {
@@ -510,11 +447,15 @@ mod tests {
     use bevy_camera::{
         primitives::Aabb,
         visibility::{InheritedVisibility, ViewVisibility, Visibility},
-        NormalizedRenderTarget,
+        NormalizedRenderTarget, RenderTarget, RenderTargetInfo,
     };
     use bevy_ecs::{
-        message::MessageWriter, name::Name, observer::On, resource::Resource,
-        schedule::IntoScheduleConfigs, system::RunSystemOnce,
+        message::{MessageWriter, Messages},
+        name::Name,
+        observer::On,
+        resource::Resource,
+        schedule::IntoScheduleConfigs,
+        system::RunSystemOnce,
     };
     use bevy_input::{
         mouse::MouseButtonInput,
@@ -526,14 +467,15 @@ mod tests {
     use bevy_picking::{
         backend::{ray::RayId, HitData},
         events::PointerClick,
+        pointer::{Location, PointerLocation, PointerMap},
         InteractionPlugin, PickingPlugin, PickingSystems,
     };
     use bevy_scene::WorldSceneExt;
     use bevy_shape::{Cuboid, Ray3d};
     use bevy_time::{Real, Time};
     use bevy_transform::components::GlobalTransform;
-    use bevy_ui::Expanded;
-    use bevy_ui_widgets::SelectedTreeItem;
+    use bevy_ui::{picking_backend::ui_picking, Expanded};
+    use bevy_ui_widgets::{popover::Popover, SelectedTreeItem};
 
     use super::*;
     use crate::{
@@ -925,11 +867,11 @@ mod tests {
         assert_eq!(selected(&app), None);
     }
 
-    #[test]
-    fn see_through_inspector_ui_is_not_under_the_pointer() {
+    const LAYOUT_SIZE: bevy_math::UVec2 = bevy_math::UVec2::new(400, 200);
+
+    fn layout_app() -> (App, Entity) {
         use bevy_camera::CameraPlugin;
-        use bevy_math::UVec2;
-        use bevy_ui::{px, PositionType, UiPlugin, UiTargetCamera};
+        use bevy_ui::{px, UiPlugin, UiTargetCamera};
 
         let mut app = App::new();
         app.add_plugins((
@@ -948,30 +890,76 @@ mod tests {
             .init_resource::<HoverMap>()
             .init_resource::<PointerState>()
             .init_resource::<bevy_input_focus::InputFocus>()
+            .init_resource::<PointerMap>()
             .add_message::<PointerInput>()
             .add_message::<PointerHits>();
-        let size = UVec2::new(400, 200);
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: LAYOUT_SIZE,
+            scale_factor: 1.0,
+        });
         let camera = app
             .world_mut()
-            .spawn((Camera::default(), RenderTarget::None { size }))
+            .spawn((camera, RenderTarget::None { size: LAYOUT_SIZE }))
             .id();
-        let side = || Node {
-            width: px(100),
-            ..Default::default()
-        };
-        let world = app.world_mut();
-        let root = world
+        let root = app
+            .world_mut()
             .spawn((
                 InspectorUi,
                 Pickable::IGNORE,
                 UiTargetCamera(camera),
                 Node {
-                    width: px(size.x),
-                    height: px(size.y),
+                    width: px(LAYOUT_SIZE.x),
+                    height: px(LAYOUT_SIZE.y),
                     ..Default::default()
                 },
             ))
             .id();
+        (app, root)
+    }
+
+    fn under(app: &mut App, x: f32, y: f32) -> bool {
+        let location = Location {
+            target: NormalizedRenderTarget::None {
+                width: LAYOUT_SIZE.x,
+                height: LAYOUT_SIZE.y,
+            },
+            position: Vec2::new(x, y),
+        };
+        let world = app.world_mut();
+        world.resource_mut::<Messages<PointerHits>>().clear();
+        let pointer = world
+            .spawn((PointerId::Mouse, PointerLocation::new(location)))
+            .id();
+        world.run_system_once(ui_picking).unwrap();
+        world.despawn(pointer);
+        world
+            .run_system_once(
+                |mut reported: MessageReader<PointerHits>, targets: PickTargets| {
+                    let hits: Vec<_> = reported
+                        .read()
+                        .flat_map(|hits| {
+                            hits.picks
+                                .iter()
+                                .map(|(entity, hit)| (hits.order, hit.depth, *entity))
+                        })
+                        .collect();
+                    targets.topmost(&hits) == Some(Pick::Blocked)
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn see_through_inspector_ui_is_not_under_the_pointer() {
+        use bevy_ui::{px, PositionType};
+
+        let (mut app, root) = layout_app();
+        let side = || Node {
+            width: px(100),
+            ..Default::default()
+        };
+        let world = app.world_mut();
         let dock = world
             .spawn((
                 Pickable::IGNORE,
@@ -1022,28 +1010,120 @@ mod tests {
         ));
         app.update();
 
-        let mut under = |x: f32, y: f32| {
-            let location = Location {
-                target: NormalizedRenderTarget::None {
-                    width: size.x,
-                    height: size.y,
+        assert!(!under(&mut app, 250.0, 150.0));
+        assert!(under(&mut app, 50.0, 100.0));
+        assert!(under(&mut app, 102.0, 100.0));
+        assert!(under(&mut app, 350.0, 100.0));
+        assert!(under(&mut app, 160.0, 15.0));
+    }
+
+    #[test]
+    fn the_resize_handles_outside_a_floating_panel_block_the_app() {
+        use bevy_ui::{px, PositionType};
+        use bevy_ui_widgets::{Dialog, DialogPlugin, DialogResize};
+
+        let (mut app, root) = layout_app();
+        app.add_plugins(DialogPlugin);
+        app.world_mut().spawn((
+            Dialog,
+            DialogResize::default(),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(100),
+                top: px(50),
+                width: px(150),
+                height: px(100),
+                ..Default::default()
+            },
+            ChildOf(root),
+        ));
+        app.update();
+        app.update();
+
+        assert!(under(&mut app, 200.0, 100.0));
+        assert!(under(&mut app, 252.0, 100.0));
+        assert!(under(&mut app, 97.0, 48.0));
+        assert!(under(&mut app, 200.0, 153.0));
+        assert!(!under(&mut app, 260.0, 100.0));
+        assert!(!under(&mut app, 200.0, 160.0));
+    }
+
+    #[test]
+    fn an_open_popover_outside_its_parent_blocks_the_app() {
+        use bevy_ui::{px, PositionType};
+
+        let (mut app, root) = layout_app();
+        let world = app.world_mut();
+        let toolbar = world
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(100),
+                    top: px(20),
+                    width: px(100),
+                    height: px(20),
+                    ..Default::default()
                 },
-                position: Vec2::new(x, y),
-            };
-            app.world_mut()
-                .run_system_once_with(
-                    |In(location): In<Location>, ui_nodes: InspectorUiNodes| {
-                        ui_nodes.under(&location)
-                    },
-                    location,
-                )
-                .unwrap()
+                ChildOf(root),
+            ))
+            .id();
+        let popover = world
+            .spawn((
+                Popover::default(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(100),
+                    top: px(45),
+                    width: px(80),
+                    height: px(40),
+                    ..Default::default()
+                },
+                Visibility::Visible,
+                ChildOf(toolbar),
+            ))
+            .id();
+        app.update();
+
+        assert!(under(&mut app, 150.0, 30.0));
+        assert!(under(&mut app, 140.0, 65.0));
+        assert!(!under(&mut app, 300.0, 150.0));
+
+        app.world_mut()
+            .entity_mut(popover)
+            .insert(Visibility::Hidden);
+        app.update();
+        assert!(!under(&mut app, 140.0, 65.0));
+        assert!(under(&mut app, 150.0, 30.0));
+    }
+
+    #[test]
+    fn inspector_ui_below_app_ui_that_lets_the_pointer_through_blocks_the_app() {
+        use bevy_ui::{px, GlobalZIndex, PositionType};
+
+        let (mut app, root) = layout_app();
+        let node = || Node {
+            position_type: PositionType::Absolute,
+            width: px(100),
+            height: px(100),
+            ..Default::default()
         };
-        assert!(!under(250.0, 150.0));
-        assert!(under(50.0, 100.0));
-        assert!(under(102.0, 100.0));
-        assert!(under(350.0, 100.0));
-        assert!(under(160.0, 15.0));
+        let world = app.world_mut();
+        world.spawn((node(), ChildOf(root)));
+        let camera = world
+            .query_filtered::<Entity, With<Camera>>()
+            .single(world)
+            .unwrap();
+        world.spawn((
+            node(),
+            GlobalZIndex(1000),
+            bevy_ui::UiTargetCamera(camera),
+            Pickable {
+                is_hoverable: true,
+                should_block_lower: false,
+            },
+        ));
+        app.update();
+        assert!(under(&mut app, 50.0, 50.0));
     }
 
     #[test]
