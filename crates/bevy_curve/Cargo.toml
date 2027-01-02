@@ -6,7 +6,7 @@ keywords = ["bevy"]
 license = "MIT OR Apache-2.0"
 name = "bevy_curve"
 repository = "https://github.com/bevyengine/bevy"
-rust-version = "1.94.0"
+rust-version = "1.101.0"
 version = "0.20.0-dev"
 
 [dependencies]
