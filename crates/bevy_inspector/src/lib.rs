@@ -44,13 +44,14 @@ pub mod query_list;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
+pub mod settings;
 pub mod time_controls;
 pub mod world_tabs;
 
 use alloc::string::{String, ToString};
 use core::{fmt::Display, marker::PhantomData};
 
-use bevy_app::{App, First, Plugin, PostUpdate, PreUpdate};
+use bevy_app::{App, First, Plugin, PostUpdate, PreStartup, PreUpdate};
 use bevy_asset::embedded_asset;
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionPlugin;
@@ -93,6 +94,10 @@ use crate::picking::pick_for_inspector;
 use crate::resource_list::{
     sync_resource_filter_input, sync_resource_list, InspectorResourceList, InspectorResourceRow,
     ResourceListFilter, ResourceListSync,
+};
+use crate::settings::{
+    record_settings, restore_settings, track_resource_selection, InspectorSettings,
+    PendingResourceSelection, RecordSettings,
 };
 
 /// Where the inspector reads its data from.
@@ -506,6 +511,8 @@ impl Plugin for InspectorPlugin {
             .init_resource::<DetailsColumnSplits>()
             .init_resource::<DetailsPanelSync>()
             .init_resource::<TickLog>()
+            .init_resource::<InspectorSettings>()
+            .init_resource::<PendingResourceSelection>()
             .add_message::<PointerHits>()
             .add_message::<PointerInput>()
             .add_observer(apply_field_edit)
@@ -561,8 +568,25 @@ impl Plugin for InspectorPlugin {
                 PostUpdate,
                 (sync_entity_tree_filter_input, sync_resource_filter_input)
                     .chain()
+                    .after(DockSystems::Panels)
                     .before(EditableTextSystems)
                     .before(UiSystems::Prepare),
+            )
+            .add_systems(PreStartup, restore_settings)
+            .configure_sets(
+                PostUpdate,
+                RecordSettings
+                    .after(DockSystems::Panels)
+                    .before(UiSystems::Prepare),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    record_settings,
+                    inspector_shown.pipe(track_resource_selection),
+                )
+                    .chain()
+                    .in_set(RecordSettings),
             )
             .add_systems(
                 PostUpdate,
@@ -572,6 +596,14 @@ impl Plugin for InspectorPlugin {
                     .after(FeathersSystems)
                     .after(column_split::update_column_splits),
             );
+
+        #[cfg(feature = "bevy_settings")]
+        app.register_type::<InspectorSettings>().add_systems(
+            PostUpdate,
+            settings::save_settings
+                .after(RecordSettings)
+                .run_if(resource_changed::<InspectorSettings>),
+        );
 
         #[cfg(feature = "remote")]
         app.init_resource::<remote::RemoteConnections>()
