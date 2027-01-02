@@ -3918,6 +3918,71 @@ mod tests {
     }
 
     #[test]
+    fn assets_that_read_each_other_are_reloaded() {
+        let (mut app, dir, sender) = create_app_with_source_event_sender();
+
+        /// Reads the file whose path is the text of the asset.
+        #[derive(TypePath)]
+        struct LoaderThatReadsAnother;
+
+        impl AssetLoader for LoaderThatReadsAnother {
+            type Asset = TestAsset;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let mut path = String::new();
+                reader.read_to_string(&mut path).await?;
+                assert!(load_context
+                    .read_asset(AssetPath::parse(&path))
+                    .await
+                    .is_ok());
+                Ok(TestAsset)
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["txt"]
+            }
+        }
+
+        dir.insert_asset_text(Path::new("a.txt"), "b.txt");
+        dir.insert_asset_text(Path::new("b.txt"), "a.txt");
+
+        app.init_asset::<TestAsset>()
+            .register_asset_loader(LoaderThatReadsAnother);
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let handles = ["a.txt", "b.txt"].map(|path| asset_server.load::<TestAsset>(path));
+        run_app_until(&mut app, |_| {
+            let mut handles = handles.iter();
+            handles.all(|it| asset_server.is_loaded(it)).then_some(())
+        });
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<TestAsset>>>()
+            .clear();
+
+        sender
+            .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("a.txt")))
+            .unwrap();
+
+        let mut reloaded = HashSet::new();
+        run_app_until(&mut app, |world| {
+            let mut events = world.resource_mut::<Messages<AssetEvent<TestAsset>>>();
+            for event in events.drain() {
+                if let AssetEvent::Modified { id } = event {
+                    reloaded.insert(id);
+                }
+            }
+            (reloaded.len() == 2).then_some(())
+        });
+    }
+
+    #[test]
     fn subasset_context_loader_dependencies_are_respected() {
         let (mut app, dir, sender) = create_app_with_source_event_sender();
 
