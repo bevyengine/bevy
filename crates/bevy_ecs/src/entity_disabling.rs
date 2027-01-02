@@ -217,6 +217,14 @@ impl DefaultQueryFilters {
         }
     }
 
+    /// Removes this [`ComponentId`] from the set of [`DefaultQueryFilters`],
+    /// causing entities with this component to be included in queries.
+    pub(crate) fn unregister_disabling_component(&mut self, component_id: ComponentId) {
+        if let Some(index) = self.disabling.iter().rposition(|&id| id == component_id) {
+            self.disabling.remove(index);
+        }
+    }
+
     /// Get an iterator over all of the components which disable entities when present.
     pub fn disabling_ids(&self) -> impl Iterator<Item = ComponentId> {
         self.disabling.iter().copied()
