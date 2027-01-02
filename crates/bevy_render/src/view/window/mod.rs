@@ -136,7 +136,7 @@ impl ExtractedWindow {
         self.swap_chain_texture = Some(SurfaceTexture::from(frame));
     }
 
-    fn has_swapchain_texture(&self) -> bool {
+    pub(crate) fn has_swapchain_texture(&self) -> bool {
         self.swap_chain_texture_view.is_some() && self.swap_chain_texture.is_some()
     }
 
