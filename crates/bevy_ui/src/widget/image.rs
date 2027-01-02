@@ -11,7 +11,49 @@ use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_sprite::TextureSlicer;
 use taffy::{MaybeMath, ResolveOrZero};
 
-/// A UI Node that renders an image.
+/// The UI image component. Renders a 2D [`Image`] asset inside a UI node.
+///
+/// [`ImageNode`] requires [`Node`], so it can be spawned on its own or alongside a [`Node`] that
+/// controls layout.
+///
+/// For inline images inside text spans, see [`InlineImage`](crate::widget::InlineImage).
+///
+/// # Basic usage
+///
+/// ## With `bsn!`
+/// ```rust,ignore
+/// commands.spawn_scene(bsn! {
+///     ImageNode {
+///         image: "branding/icon.png",
+///     }
+///     Node {
+///         width: px(128.0),
+///     }
+/// });
+/// ```
+///
+/// ## With `Commands::spawn`
+/// ```rust
+/// # use bevy_asset::AssetServer;
+/// # use bevy_ecs::prelude::*;
+/// # use bevy_ui::prelude::*;
+/// # fn spawn_image(mut commands: Commands, asset_server: Res<AssetServer>) {
+/// commands.spawn(ImageNode::new(asset_server.load("branding/icon.png")));
+/// # }
+/// ```
+///
+/// # Sizing and [`NodeImageMode`]
+///
+/// By default, [`NodeImageMode::Auto`] preserves the image's aspect ratio.
+/// - If only one of `width` or `height` is set on [`Node`], the other axis is computed
+///   from the image's aspect ratio.
+/// - If both axes are constrained to a different aspect ratio, the image is scaled to fit
+///   and centered within `visual_box` rather than stretched.
+/// - If neither axis is constrained, the node sizes itself to the image's natural pixel dimensions.
+///
+/// If you use [`NodeImageMode::Stretch`], [`NodeImageMode::Sliced`], or [`NodeImageMode::Tiled`],
+/// the image will fill the node's `visual_box` without automatic intrinsic sizing, so the [`Node`]
+/// must be given explicit or layout-driven dimensions or it will collapse to `0x0`.
 #[derive(Component, Clone, Debug, Reflect, FromTemplate)]
 #[reflect(Component, Default, Debug, Clone)]
 #[require(Node, ImageNodeSize)]
@@ -50,7 +92,7 @@ impl Default for ImageNode {
     /// # Warning
     ///
     /// This will be invisible by default.
-    /// To set this to a visible image, you need to set the `texture` field to a valid image handle,
+    /// To set this to a visible image, you need to set the `image` field to a valid image handle,
     /// or use [`Handle<Image>`]'s default 1x1 solid white texture (as is done in [`ImageNode::solid_color`]).
     fn default() -> Self {
         ImageNode {
@@ -174,13 +216,14 @@ impl ImageNode {
     ///      ));
     ///   });
     /// }
-    ///````
+    ///```
     #[must_use]
     pub const fn with_rect(mut self, rect: Rect) -> Self {
         self.rect = Some(rect);
         self
     }
 
+    /// Changes the image's [`NodeImageMode`].
     #[must_use]
     pub const fn with_mode(mut self, mode: NodeImageMode) -> Self {
         self.image_mode = mode;
