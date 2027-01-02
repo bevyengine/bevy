@@ -3,7 +3,7 @@
 import bevy_pbr::render::rgb9e5::{vec3_to_rgb9e5_, rgb9e5_to_vec3_};
 import bevy_render::utils::{octahedral_encode, octahedral_decode};
 import package::scene::bindings::light_counts;
-import package::scene::sampling::{generate_random_local_light_sample, ResolvedLightSample};
+import package::scene::light_sampling::{generate_random_local_light_sample, ResolvedLightSample};
 import package::realtime::bindings::{light_tile_samples, light_tile_resolved_samples, view, constants, ResolvedLightSamplePacked};
 
 enable wgpu_ray_query;
@@ -12,7 +12,7 @@ const CONE_COS_MASK = 0x7FFFu;
 const CONE_COS_MAX = 32767.0;
 const CONE_COS_OUTER_SHIFT = 15u;
 const EMISSION_COSINE_EXPONENT_SHIFT = 30u;
-const BRDF_RAYS_CAN_HIT_SHIFT = 31u;
+const BSDF_RAYS_CAN_HIT_SHIFT = 31u;
 
 @compute @workgroup_size(1024, 1, 1)
 fn presample_light_tiles(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) sample_index: u32) {
@@ -38,7 +38,7 @@ fn pack_resolved_light_sample(sample: ResolvedLightSample) -> ResolvedLightSampl
             bitcast<u32>(sample.inverse_pdf),
             pack2x16unorm(octahedral_encode(sample.emission_axis)),
             pack_emission_cone(sample.cone_cos_inner, sample.cone_cos_outer, sample.emission_cosine_exponent)
-                | (u32(sample.brdf_rays_can_hit) << BRDF_RAYS_CAN_HIT_SHIFT),
+                | (u32(sample.bsdf_rays_can_hit) << BSDF_RAYS_CAN_HIT_SHIFT),
         ),
     );
 }
@@ -54,7 +54,7 @@ fn unpack_resolved_light_sample(packed: ResolvedLightSamplePacked, exposure: f32
         unpack_cone_cos(cone & CONE_COS_MASK),
         unpack_cone_cos((cone >> CONE_COS_OUTER_SHIFT) & CONE_COS_MASK),
         f32((cone >> EMISSION_COSINE_EXPONENT_SHIFT) & 1u),
-        (cone >> BRDF_RAYS_CAN_HIT_SHIFT) != 0u,
+        (cone >> BSDF_RAYS_CAN_HIT_SHIFT) != 0u,
         false,
     );
 }

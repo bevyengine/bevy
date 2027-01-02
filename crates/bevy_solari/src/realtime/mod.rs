@@ -160,7 +160,7 @@ pub struct SolariLighting {
     ///
     /// Higher values capture more detail in nested reflections and more indirect lighting,
     /// at the cost of more rays traced per frame. Lower values are faster but lose
-    /// multi-bounce lighting for specular paths.
+    /// multi-bounce lighting for specular reflection paths.
     pub max_bounces: u32,
 
     /// How responsive the world cache is to changes in lighting.

@@ -55,9 +55,9 @@ pub struct RaytracingSceneBindings {
     assets: AssetState,
     instances: InstanceState,
     lights: LightState,
-    environment_map_light_sampler: Sampler,
     environment_map_light_buffer: StorageBuffer<GpuEnvironmentMapLight>,
     light_counts_buffer: StorageBuffer<GpuLightCounts>,
+    linear_sampler: Sampler,
     tlas: TlasState,
     bind_groups: BindGroupCacheState,
 }
@@ -92,23 +92,28 @@ impl FromWorld for RaytracingSceneBindings {
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     texture_cube(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only::<GpuLightCounts>(false),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
                 ),
             ),
         );
 
-        let environment_map_light_sampler = render_device.create_sampler(&SamplerDescriptor {
-            label: Some("solari_environment_map_light_sampler"),
+        let mut environment_map_light_buffer = StorageBuffer::<GpuEnvironmentMapLight>::default();
+        environment_map_light_buffer.set_label(Some("solari_environment_map_light"));
+
+        let mut light_counts_buffer = StorageBuffer::<GpuLightCounts>::default();
+        light_counts_buffer.set_label(Some("solari_light_counts"));
+
+        let linear_sampler = render_device.create_sampler(&SamplerDescriptor {
+            label: Some("solari_linear_sampler"),
             address_mode_u: AddressMode::ClampToEdge,
             address_mode_v: AddressMode::ClampToEdge,
             address_mode_w: AddressMode::ClampToEdge,
@@ -118,21 +123,15 @@ impl FromWorld for RaytracingSceneBindings {
             ..Default::default()
         });
 
-        let mut environment_map_light_buffer = StorageBuffer::<GpuEnvironmentMapLight>::default();
-        environment_map_light_buffer.set_label(Some("solari_environment_map_light"));
-
-        let mut light_counts_buffer = StorageBuffer::<GpuLightCounts>::default();
-        light_counts_buffer.set_label(Some("solari_light_counts"));
-
         Self {
             bind_group: None,
             bind_group_layout,
             assets: AssetState::new(texture_capacity),
             instances: InstanceState::new(),
             lights: LightState::new(),
-            environment_map_light_sampler,
             environment_map_light_buffer,
             light_counts_buffer,
+            linear_sampler,
             tlas: TlasState::new(render_device),
             bind_groups: BindGroupCacheState::new(render_device),
         }
