@@ -736,7 +736,6 @@ pub fn on_add_scene_patch_instance(
 /// A system that spawns queued scenes when they are loaded.
 pub fn spawn_queued(
     world: &mut World,
-    scene_patch_instances: &mut QueryState<&ScenePatchInstance>,
     mut queued: Local<QueuedScenes>,
     mut bundle_scratch: Local<BundleScratch>,
     mut reader: Local<MessageCursor<AssetEvent<ScenePatch>>>,
@@ -804,13 +803,7 @@ pub fn spawn_queued(
                 if queued.is_empty() {
                     break;
                 }
-                queued.spawn_queued(
-                    world,
-                    &mut waiting,
-                    scene_patch_instances,
-                    &mut bundle_scratch,
-                    &list_patches,
-                );
+                queued.spawn_queued(world, &mut waiting, &mut bundle_scratch, &list_patches);
             }
         });
     });
@@ -827,17 +820,15 @@ impl QueuedScenes {
         &mut self,
         world: &mut World,
         waiting_scenes: &mut WaitingScenes,
-        scene_patch_instances: &mut QueryState<&ScenePatchInstance>,
         bundle_scratch: &mut BundleScratch,
         list_patches: &Assets<SceneListPatch>,
     ) {
         for (entity, handle) in core::mem::take(&mut self.new_scene_entities) {
             let patches = world.resource::<Assets<ScenePatch>>();
             if let Some(resolved) = patches.get(&handle).and_then(|p| p.resolved.clone()) {
-                let mut entity_mut = world.get_entity_mut(entity).unwrap();
-                if let Err(err) = resolved.apply(&mut entity_mut, bundle_scratch) {
-                    let scene_patch_instance = scene_patch_instances.get(world, entity).unwrap();
-                    let handle = &scene_patch_instance.0;
+                if let Ok(mut entity_mut) = world.get_entity_mut(entity)
+                    && let Err(err) = resolved.apply(&mut entity_mut, bundle_scratch)
+                {
                     let id = handle.id();
                     let path = handle.path();
                     error!(
