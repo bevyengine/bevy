@@ -4,14 +4,16 @@ use bevy_camera::{
 };
 use bevy_ecs::{
     change_detection::DetectChangesMut,
+    component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     message::MessageReader,
-    query::With,
+    query::{Has, With},
     resource::Resource,
     system::{Commands, In, Local, Query, Res, ResMut, SystemParam},
 };
 use bevy_input::{mouse::MouseButton, touch::Touches, ButtonInput};
+use bevy_math::Vec2;
 use bevy_picking::{
     backend::{ray::RayMap, PointerHits},
     events::PointerState,
@@ -224,12 +226,26 @@ pub(crate) struct PickTargets<'w, 's> {
     pickables: Query<'w, 's, &'static Pickable>,
 }
 
+/// Put on a pointer entity, the one with a [`PointerId`], to keep its presses from selecting or
+/// clearing in the inspector, for example while the pointer is over the handle of a tool.
+///
+/// [`PointerId`]: bevy_picking::pointer::PointerId
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct NoInspectorPick;
+
+/// How far a pointer may move, in logical pixels, for its press and release to still be a click.
+const CLICK_DISTANCE: f32 = 4.0;
+
+/// The same for a finger, which is less steady.
+const TAP_DISTANCE: f32 = 12.0;
+
 #[derive(SystemParam)]
 pub(crate) struct Presses<'w, 's> {
     picks: Local<'s, HashMap<PointerId, Pick>>,
+    starts: Local<'s, HashMap<PointerId, Vec2>>,
     held: Local<'s, HashSet<PointerId>>,
     ended: Local<'s, HashMap<PointerId, bool>>,
-    pointers: Query<'w, 's, &'static PointerId>,
+    pointers: Query<'w, 's, (&'static PointerId, Has<NoInspectorPick>)>,
     mouse: Option<ResMut<'w, ButtonInput<MouseButton>>>,
     touches: Option<ResMut<'w, Touches>>,
 }
@@ -249,7 +265,30 @@ impl Presses<'_, '_> {
         }
     }
 
+    fn picks_nothing(&self, pointer: PointerId) -> bool {
+        self.pointers
+            .iter()
+            .any(|(id, no_pick)| *id == pointer && no_pick)
+    }
+
+    /// Turns the press of `pointer` into a drag once it is too far from where it started.
+    fn follow(&mut self, pointer: PointerId, position: Vec2) {
+        let limit = match pointer {
+            PointerId::Touch(_) => TAP_DISTANCE,
+            _ => CLICK_DISTANCE,
+        };
+        if self
+            .starts
+            .get(&pointer)
+            .is_some_and(|start| start.distance(position) > limit)
+            && let Some(pick) = self.picks.get_mut(&pointer)
+        {
+            *pick = Pick::Blocked;
+        }
+    }
+
     fn release(&mut self, pointer: PointerId) -> Option<Pick> {
+        self.starts.remove(&pointer);
         if self.held.remove(&pointer) {
             self.ended.insert(pointer, false);
         } else {
@@ -261,6 +300,7 @@ impl Presses<'_, '_> {
     fn hide_raw_input(&mut self) {
         let Self {
             picks,
+            starts,
             held,
             ended,
             pointers,
@@ -268,9 +308,10 @@ impl Presses<'_, '_> {
             touches,
         } = self;
         let exists = |pointer: &PointerId| {
-            !matches!(pointer, PointerId::Custom(_)) || pointers.iter().any(|id| id == pointer)
+            !matches!(pointer, PointerId::Custom(_)) || pointers.iter().any(|(id, _)| id == pointer)
         };
         picks.retain(|pointer, _| exists(pointer));
+        starts.retain(|pointer, _| exists(pointer));
         held.retain(exists);
         for pointer in held.iter() {
             match pointer {
@@ -401,6 +442,7 @@ pub(crate) fn pick_for_inspector(
         && sources.sources.contains(&InspectorSource::Local);
     if !active {
         presses.picks.clear();
+        presses.starts.clear();
         for (pointer, action, _) in inputs {
             match action {
                 PointerAction::Press(PointerButton::Primary) => presses.press(pointer, None),
@@ -471,10 +513,17 @@ pub(crate) fn pick_for_inspector(
                 presses.release(pointer);
             }
             PointerAction::Press(PointerButton::Primary) => {
-                let pick = pressed_entity(&mut meshes);
+                let pick = if presses.picks_nothing(pointer) {
+                    Pick::Blocked
+                } else {
+                    pressed_entity(&mut meshes)
+                };
                 presses.press(pointer, Some(pick));
+                presses.starts.insert(pointer, location.position);
             }
+            PointerAction::Move { .. } => presses.follow(pointer, location.position),
             PointerAction::Release(PointerButton::Primary) => {
+                presses.follow(pointer, location.position);
                 let Some(pressed) = presses.release(pointer) else {
                     continue;
                 };
@@ -521,7 +570,7 @@ mod tests {
         touch::{TouchInput, TouchPhase},
         ButtonState, InputPlugin,
     };
-    use bevy_math::{Dir3, Vec2, Vec3};
+    use bevy_math::{Dir3, Vec3};
     use bevy_mesh::{Mesh, Mesh3d};
     use bevy_picking::{
         backend::{ray::RayId, HitData},
@@ -682,6 +731,69 @@ mod tests {
         assert_eq!(selected(&app), None);
         drag(&mut app, &[], &[(second, 1.0)]);
         assert_eq!(selected(&app), None);
+    }
+
+    #[test]
+    fn a_drag_over_one_entity_selects_nothing() {
+        let mut app = test_app();
+        spawn_panel(&mut app);
+        let ground = app.world_mut().spawn(Name::new("Ground")).id();
+        let mut drag_by = |distance: f32| {
+            let mut input = |action, x| {
+                write_hits(&mut app, &[(ground, 1.0)]);
+                let location = Location {
+                    position: Vec2::new(x, 0.0),
+                    ..location()
+                };
+                app.world_mut().write_message(PointerInput::new(
+                    PointerId::Mouse,
+                    location,
+                    action,
+                    Duration::ZERO,
+                ));
+                app.update();
+            };
+            input(PointerAction::Press(PointerButton::Primary), 0.0);
+            let delta = Vec2::new(distance, 0.0);
+            input(PointerAction::Move { delta }, distance);
+            input(PointerAction::Move { delta: -delta }, 0.0);
+            input(PointerAction::Release(PointerButton::Primary), 0.0);
+            selected(&app)
+        };
+        assert_eq!(drag_by(20.0), None);
+        assert_eq!(drag_by(2.0), Some(ground));
+    }
+
+    #[test]
+    fn a_pointer_marked_with_no_pick_keeps_the_selection() {
+        let mut app = test_app();
+        spawn_panel(&mut app);
+        let subject = app.world_mut().spawn(Name::new("Subject")).id();
+        let other = app.world_mut().spawn(Name::new("Other")).id();
+        app.init_resource::<bevy_picking::pointer::PointerMap>();
+        let id = PointerId::Touch(7);
+        let pointer = app.world_mut().spawn(id).id();
+        let click = |app: &mut App, entity| {
+            for action in [
+                PointerAction::Press(PointerButton::Primary),
+                PointerAction::Release(PointerButton::Primary),
+            ] {
+                write_pointer_hits(app, id, &[(entity, 1.0)]);
+                send_pointer(app, id, action);
+            }
+        };
+        click(&mut app, subject);
+        assert_eq!(selected(&app), Some(subject));
+
+        app.world_mut().entity_mut(pointer).insert(NoInspectorPick);
+        click(&mut app, other);
+        assert_eq!(selected(&app), Some(subject));
+
+        app.world_mut()
+            .entity_mut(pointer)
+            .remove::<NoInspectorPick>();
+        click(&mut app, other);
+        assert_eq!(selected(&app), Some(other));
     }
 
     #[test]
