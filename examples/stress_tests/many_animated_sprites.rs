@@ -159,7 +159,7 @@ fn setup(
             );
             commands
                 .spawn(sprite)
-                .insert_if(Mover, || rng.random_range(0..100) < args.move_percent);
+                .insert_if(Mover, rng.random_range(0..100) < args.move_percent);
         }
     }
 }

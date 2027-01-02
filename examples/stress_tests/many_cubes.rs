@@ -223,9 +223,9 @@ fn setup(
                             .looking_at(Vec3::ZERO, Vec3::Y)
                             .mul_transform(*transform),
                     ))
-                    .insert_if(NoFrustumCulling, || args.no_frustum_culling)
-                    .insert_if(NoAutomaticBatching, || args.no_automatic_batching)
-                    .insert_if(NoCpuCulling, || args.no_cpu_culling);
+                    .insert_if(NoFrustumCulling, args.no_frustum_culling)
+                    .insert_if(NoAutomaticBatching, args.no_automatic_batching)
+                    .insert_if(NoCpuCulling, args.no_cpu_culling);
             }
 
             // camera
@@ -294,7 +294,7 @@ fn setup(
                             MeshMaterial3d(materials.choose(&mut material_rng).unwrap().clone()),
                             Transform::from_xyz((x as f32) * scale, (y as f32) * scale, 0.0),
                         ))
-                        .insert_if(NoCpuCulling, || args.no_cpu_culling);
+                        .insert_if(NoCpuCulling, args.no_cpu_culling);
                     commands
                         .spawn((
                             Mesh3d(meshes.choose(&mut material_rng).unwrap().0.clone()),
@@ -305,21 +305,21 @@ fn setup(
                                 (y as f32) * scale,
                             ),
                         ))
-                        .insert_if(NoCpuCulling, || args.no_cpu_culling);
+                        .insert_if(NoCpuCulling, args.no_cpu_culling);
                     commands
                         .spawn((
                             Mesh3d(meshes.choose(&mut material_rng).unwrap().0.clone()),
                             MeshMaterial3d(materials.choose(&mut material_rng).unwrap().clone()),
                             Transform::from_xyz((x as f32) * scale, 0.0, (y as f32) * scale),
                         ))
-                        .insert_if(NoCpuCulling, || args.no_cpu_culling);
+                        .insert_if(NoCpuCulling, args.no_cpu_culling);
                     commands
                         .spawn((
                             Mesh3d(meshes.choose(&mut material_rng).unwrap().0.clone()),
                             MeshMaterial3d(materials.choose(&mut material_rng).unwrap().clone()),
                             Transform::from_xyz(0.0, (x as f32) * scale, (y as f32) * scale),
                         ))
-                        .insert_if(NoCpuCulling, || args.no_cpu_culling);
+                        .insert_if(NoCpuCulling, args.no_cpu_culling);
                 }
             }
             // camera
@@ -357,7 +357,7 @@ fn setup(
                         MeshMaterial3d(materials.choose(&mut material_rng).unwrap().clone()),
                         Transform::from_translation(pos),
                     ))
-                    .insert_if(NoCpuCulling, || args.no_cpu_culling);
+                    .insert_if(NoCpuCulling, args.no_cpu_culling);
             }
 
             // camera

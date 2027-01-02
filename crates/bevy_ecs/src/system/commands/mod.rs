@@ -1429,7 +1429,7 @@ impl<'a> EntityCommands<'a> {
         self.queue(entity_command::insert(bundle, InsertMode::Replace))
     }
 
-    /// Adds a [`Bundle`] of components to the entity if the predicate returns true.
+    /// Adds a [`Bundle`] of components to the entity if the condition is true.
     ///
     /// This is useful for chaining method calls.
     ///
@@ -1448,17 +1448,14 @@ impl<'a> EntityCommands<'a> {
     /// fn add_health_system(mut commands: Commands, player: Res<PlayerEntity>) {
     ///     commands
     ///         .entity(player.entity)
-    ///         .insert_if(Health(10), || !player.is_spectator())
+    ///         .insert_if(Health(10), !player.is_spectator())
     ///         .remove::<StillLoadingStats>();
     /// }
     /// # bevy_ecs::system::assert_is_system(add_health_system);
     /// ```
     #[track_caller]
-    pub fn insert_if<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
-    where
-        F: FnOnce() -> bool,
-    {
-        if condition() {
+    pub fn insert_if(&mut self, bundle: impl Bundle, condition: bool) -> &mut Self {
+        if condition {
             self.insert(bundle)
         } else {
             self
@@ -1478,16 +1475,13 @@ impl<'a> EntityCommands<'a> {
     }
 
     /// Adds a [`Bundle`] of components to the entity without overwriting if the
-    /// predicate returns true.
+    /// condition is true.
     ///
     /// This is the same as [`EntityCommands::insert_if`], but in case of duplicate
     /// components will leave the old values instead of replacing them with new ones.
     #[track_caller]
-    pub fn insert_if_new_and<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
-    where
-        F: FnOnce() -> bool,
-    {
-        if condition() {
+    pub fn insert_if_new_and(&mut self, bundle: impl Bundle, condition: bool) -> &mut Self {
+        if condition {
             self.insert_if_new(bundle)
         } else {
             self
@@ -1620,7 +1614,7 @@ impl<'a> EntityCommands<'a> {
         self.queue_silenced(entity_command::insert(bundle, InsertMode::Replace))
     }
 
-    /// Adds a [`Bundle`] of components to the entity if the predicate returns true.
+    /// Adds a [`Bundle`] of components to the entity if the condition is true.
     ///
     /// This is useful for chaining method calls.
     ///
@@ -1629,11 +1623,8 @@ impl<'a> EntityCommands<'a> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
-    pub fn try_insert_if<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
-    where
-        F: FnOnce() -> bool,
-    {
-        if condition() {
+    pub fn try_insert_if(&mut self, bundle: impl Bundle, condition: bool) -> &mut Self {
+        if condition {
             self.try_insert(bundle)
         } else {
             self
@@ -1641,7 +1632,7 @@ impl<'a> EntityCommands<'a> {
     }
 
     /// Adds a [`Bundle`] of components to the entity without overwriting if the
-    /// predicate returns true.
+    /// condition is true.
     ///
     /// This is the same as [`EntityCommands::try_insert_if`], but in case of duplicate
     /// components will leave the old values instead of replacing them with new ones.
@@ -1651,11 +1642,8 @@ impl<'a> EntityCommands<'a> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
-    pub fn try_insert_if_new_and<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
-    where
-        F: FnOnce() -> bool,
-    {
-        if condition() {
+    pub fn try_insert_if_new_and(&mut self, bundle: impl Bundle, condition: bool) -> &mut Self {
+        if condition {
             self.try_insert_if_new(bundle)
         } else {
             self
@@ -2666,6 +2654,24 @@ mod tests {
     }
 
     #[test]
+    fn try_insert_conditional_components() {
+        let mut world = World::default();
+        let mut queue = CommandQueue::default();
+        let entity = Commands::new(&mut queue, &world)
+            .spawn(W(0u8))
+            .try_insert_if(W(1u8), true)
+            .try_insert_if(W(2u8), false)
+            .try_insert_if_new_and(W(1u16), false)
+            .try_insert_if_new_and(W(2u16), true)
+            .try_insert_if_new_and(W(3u16), true)
+            .id();
+        queue.apply(&mut world);
+
+        assert_eq!(world.get::<W<u8>>(entity).unwrap().0, 1);
+        assert_eq!(world.get::<W<u16>>(entity).unwrap().0, 2);
+    }
+
+    #[test]
     fn insert_components() {
         let mut world = World::default();
         let mut command_queue1 = CommandQueue::default();
@@ -2673,13 +2679,13 @@ mod tests {
         // insert components
         let entity = Commands::new(&mut command_queue1, &world)
             .spawn(())
-            .insert_if(W(1u8), || true)
-            .insert_if(W(2u8), || false)
+            .insert_if(W(1u8), true)
+            .insert_if(W(2u8), false)
             .insert_if_new(W(1u16))
             .insert_if_new(W(2u16))
-            .insert_if_new_and(W(1u32), || false)
-            .insert_if_new_and(W(2u32), || true)
-            .insert_if_new_and(W(3u32), || true)
+            .insert_if_new_and(W(1u32), false)
+            .insert_if_new_and(W(2u32), true)
+            .insert_if_new_and(W(3u32), true)
             .id();
         command_queue1.apply(&mut world);
 
@@ -2694,7 +2700,7 @@ mod tests {
         // in another command queue
         Commands::new(&mut command_queue1, &world)
             .entity(entity)
-            .try_insert_if_new_and(W(1u64), || true);
+            .try_insert_if_new_and(W(1u64), true);
 
         let mut command_queue2 = CommandQueue::default();
         Commands::new(&mut command_queue2, &world)
