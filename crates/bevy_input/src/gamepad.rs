@@ -1335,7 +1335,7 @@ impl AxisSettings {
         match self.should_register_change(clamped_unscaled, old_raw_value) {
             true => Some(FilteredAxisPosition {
                 scaled: self.get_axis_position_from_value(clamped_unscaled),
-                raw: new_raw_value,
+                raw: clamped_unscaled,
             }),
             false => None,
         }
@@ -2584,6 +2584,25 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn gamepad_get_is_zero_in_deadzone() {
+        let mut ctx = TestContext::new();
+        let entity = ctx.send_gamepad_connection_event(None);
+
+        for (raw_value, expected) in [(0.5, 0.5), (0.04, 0.0)] {
+            ctx.send_raw_gamepad_event(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
+                entity,
+                GamepadAxis::LeftStickX,
+                raw_value,
+                Duration::default(),
+            )));
+            ctx.update();
+
+            let gamepad = ctx.app.world().get::<Gamepad>(entity).unwrap();
+            assert_eq!(gamepad.get(GamepadAxis::LeftStickX), Some(expected));
+        }
     }
 
     #[test]
