@@ -11,6 +11,7 @@ mod tracy_gpu;
 
 use alloc::{borrow::Cow, sync::Arc};
 use bevy_ecs::{
+    resource::Resource,
     schedule::IntoScheduleConfigs,
     system::{Res, ResMut},
     world::{FromWorld, World},
@@ -33,6 +34,19 @@ pub use self::{
 };
 
 use crate::renderer::RenderDevice;
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct RenderDiagnosticsSettings {
+    pub max_timestamp_queries: u32,
+}
+
+impl Default for RenderDiagnosticsSettings {
+    fn default() -> Self {
+        Self {
+            max_timestamp_queries: 256,
+        }
+    }
+}
 
 /// Enables collecting render diagnostics, such as CPU/GPU elapsed time per render pass,
 /// as well as pipeline statistics (number of primitives, number of shader invocations, etc).
@@ -75,10 +89,17 @@ impl Plugin for RenderDiagnosticsPlugin {
     }
 
     fn finish(&self, app: &mut App) {
+        let settings = app
+            .world()
+            .get_resource::<RenderDiagnosticsSettings>()
+            .copied();
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
 
+        if let Some(settings) = settings {
+            render_app.insert_resource(settings);
+        }
         render_app.init_gpu_resource::<DiagnosticsRecorder>();
 
         render_app
@@ -102,7 +123,15 @@ impl Plugin for RenderDiagnosticsPlugin {
 
 impl FromWorld for DiagnosticsRecorder {
     fn from_world(world: &mut World) -> Self {
-        DiagnosticsRecorder::new(world.resource(), world.resource(), world.resource())
+        DiagnosticsRecorder::with_settings(
+            world.resource(),
+            world.resource(),
+            world.resource(),
+            world
+                .get_resource::<RenderDiagnosticsSettings>()
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 }
 
@@ -119,8 +148,11 @@ pub fn resolve_encoder(
 ) {
     let mut encoder =
         render_device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    recorder.resolve(&mut encoder);
+    let copy = recorder.resolve_for_submit(&mut encoder);
     pending_buffers.push_encoder(encoder, "resolve_diagnostics");
+    if let Some(copy) = copy {
+        pending_buffers.push_encoder(copy, "copy_diagnostics");
+    }
 }
 
 /// Ends the current frame for the diagnostics recorder and syncs it with the main world.
