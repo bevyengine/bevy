@@ -4,6 +4,7 @@ use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer};
 use bevy_camera::Camera;
 use bevy_core_pipeline::{
     schedule::{Core2d, Core2dSystems, Core3d, Core3dSystems},
+    tonemapping::tonemapping,
     FullscreenShader,
 };
 use bevy_ecs::{prelude::*, query::QueryItem};
@@ -133,7 +134,8 @@ impl Plugin for CasPlugin {
             .add_systems(Render, prepare_cas_pipelines.in_set(RenderSystems::Prepare))
             .add_systems(
                 Core3d,
-                cas.after(fxaa)
+                cas.after(tonemapping)
+                    .after(fxaa)
                     .after(smaa)
                     .in_set(Core3dSystems::PostProcess),
             )

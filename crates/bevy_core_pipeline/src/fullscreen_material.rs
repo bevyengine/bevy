@@ -16,7 +16,7 @@ use bevy_ecs::{
     error::BevyError,
     query::With,
     resource::Resource,
-    schedule::{IntoScheduleConfigs, ScheduleConfigs, ScheduleLabel},
+    schedule::{IntoScheduleConfigs, ScheduleConfigs, ScheduleLabel, SystemSet},
     system::{BoxedSystem, Commands, Local, Query, Res, ResMut},
 };
 use bevy_render::{
@@ -44,6 +44,10 @@ use bevy_render::{
 };
 use bevy_shader::ShaderRef;
 use bevy_utils::default;
+
+/// System set for [`FullscreenMaterial`] systems using the default schedule configuration.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DefaultFullscreenMaterialSystems;
 
 #[derive(Default)]
 pub struct FullscreenMaterialPlugin<T: FullscreenMaterial> {
@@ -96,6 +100,7 @@ pub trait FullscreenMaterial:
     fn schedule_configs(system: ScheduleConfigs<BoxedSystem>) -> ScheduleConfigs<BoxedSystem> {
         system
             .in_set(Core3dSystems::PostProcess)
+            .in_set(DefaultFullscreenMaterialSystems)
             .before(tonemapping)
     }
 }
