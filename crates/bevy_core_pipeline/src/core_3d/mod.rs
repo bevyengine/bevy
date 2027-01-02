@@ -486,10 +486,10 @@ pub enum TransparentSortingInfo3d {
 
 impl TransparentSortingInfo3d {
     /// Calculates the value used for distance sorting for an item.
-    /// For [`Self::AlwaysOnTop`], this is [`f32::NEG_INFINITY`].
+    /// For [`Self::AlwaysOnTop`], this is [`f32::INFINITY`].
     pub fn sort_distance(&self, rangefinder: &ViewRangefinder3d) -> f32 {
         match *self {
-            TransparentSortingInfo3d::AlwaysOnTop => f32::NEG_INFINITY,
+            TransparentSortingInfo3d::AlwaysOnTop => f32::INFINITY,
             TransparentSortingInfo3d::Sorted {
                 mesh_center,
                 depth_bias,
@@ -1070,5 +1070,46 @@ fn package_double_buffered_depth_texture(
         }
         (Some(t1), Some(t2)) => Some(DepthStencilAttachment::new(t2, Some(t1), Some(0.0), None)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::Affine3A;
+    use bevy_render::render_phase::SortedRenderPhase;
+
+    #[test]
+    fn always_on_top_sorts_after_transparent_meshes() {
+        let rangefinder = ViewRangefinder3d::from_world_from_view(&Affine3A::IDENTITY);
+        let mut phase = SortedRenderPhase::<Transparent3d>::default();
+        let mesh = |z, depth_bias| TransparentSortingInfo3d::Sorted {
+            mesh_center: Vec3::new(0.0, 0.0, z),
+            depth_bias,
+        };
+
+        let items = [
+            TransparentSortingInfo3d::AlwaysOnTop,
+            mesh(-1.0, 0.0),
+            mesh(-1.0, 2.0),
+            mesh(-10.0, 0.0),
+        ];
+        for (i, sorting_info) in items.into_iter().enumerate() {
+            let entity = Entity::from_raw_u32(i as u32).unwrap();
+            phase.add_transient(Transparent3d {
+                sorting_info,
+                distance: sorting_info.sort_distance(&rangefinder),
+                pipeline: CachedRenderPipelineId::INVALID,
+                entity: (entity, entity.into()),
+                draw_function: DrawFunctionId(0),
+                batch_range: 0..1,
+                extra_index: PhaseItemExtraIndex::None,
+                indexed: false,
+            });
+        }
+
+        Transparent3d::sort(&mut phase.items);
+        let distances: Vec<_> = phase.items.values().map(|item| item.distance).collect();
+        assert_eq!(distances, [-10.0, -1.0, 1.0, f32::INFINITY]);
     }
 }
