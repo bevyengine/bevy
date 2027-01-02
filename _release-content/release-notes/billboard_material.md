@@ -1,7 +1,7 @@
 ---
 title: Billboard Material
-authors: ["@barsoosayque"]
-pull_requests: [26411]
+authors: ["@barsoosayque", "@tmstorey"]
+pull_requests: [26411, 27048]
 ---
 
 Billboards are meshes that always face the camera.
@@ -29,6 +29,7 @@ commands.spawn((
 ```
 
 `BillboardExtension` has a `lock_y` setting that keeps the billboard upright, rotating it only around the world Y axis.
+It also has a `screen_scale` setting to give it a constant scale on screen in physical pixels per world unit distance.
 
 Billboards are rotated in the vertex shader, so they don't need per-frame `Transform` updates.
 In addition, billboards that share a mesh can be batched together.
