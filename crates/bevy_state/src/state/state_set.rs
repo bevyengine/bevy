@@ -101,10 +101,12 @@ impl<S: InnerStateSet> StateSet for S {
              current_state: Option<ResMut<State<T>>>,
              previous_state: Option<ResMut<PreviousState<T>>>,
              state_set: Option<Res<State<S::RawState>>>| {
-                if parent_changed.is_empty() {
+                let Some(parent_transition) = parent_changed.read().last() else {
                     return;
-                }
-                parent_changed.clear();
+                };
+                // An unchanged computed state only re-enters if its parent did.
+                let allow_same_state_transitions =
+                    T::ALLOW_SAME_STATE_TRANSITIONS && parent_transition.is_reentry();
 
                 let new_state =
                     if let Some(state_set) = S::convert_to_usable_state(state_set.as_deref()) {
@@ -119,7 +121,7 @@ impl<S: InnerStateSet> StateSet for S {
                     current_state,
                     previous_state,
                     new_state,
-                    T::ALLOW_SAME_STATE_TRANSITIONS,
+                    allow_same_state_transitions,
                 );
             };
 

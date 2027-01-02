@@ -17,7 +17,9 @@ pub use transitions::*;
 
 #[cfg(test)]
 mod tests {
+    use crate::app::{AppExtStates, StatesPlugin};
     use alloc::vec::Vec;
+    use bevy_app::App;
     use bevy_ecs::{message::MessageRegistry, prelude::*};
     use bevy_state_macros::{States, SubStates};
 
@@ -660,6 +662,52 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[derive(PartialEq, Eq, Debug, Hash, Clone)]
+    struct ComputedFromSubState;
+
+    impl ComputedStates for ComputedFromSubState {
+        type SourceStates = Option<SubState>;
+
+        fn compute(_: Option<SubState>) -> Option<Self> {
+            Some(Self)
+        }
+    }
+
+    #[test]
+    fn unchanged_computed_state_should_only_reenter_with_its_source() {
+        fn reenters<S: FreelyMutableState>(world: &mut World, next: NextState<S>) -> bool {
+            world.insert_resource(TransitionCounter::default());
+            world.insert_resource(next);
+            world.run_schedule(StateTransition);
+            world.resource::<TransitionCounter>().enter == 1
+        }
+
+        let mut app = App::new();
+        app.add_plugins(StatesPlugin)
+            .insert_state(SimpleState::B(true))
+            .add_sub_state::<SubState>()
+            .add_computed_state::<ComputedFromSubState>()
+            .init_resource::<TransitionCounter>()
+            .add_systems(
+                OnEnter(ComputedFromSubState),
+                |mut c: ResMut<TransitionCounter>| c.enter += 1,
+            );
+        let world = app.world_mut();
+        world.run_schedule(StateTransition);
+
+        assert!(!reenters(world, NextState::Pending(SubState::Two)));
+        assert!(!reenters(
+            world,
+            NextState::PendingIfDifferent(SubState::Two)
+        ));
+        assert!(reenters(world, NextState::Pending(SubState::Two)));
+
+        // The sub state is kept, removed, then added back.
+        for root in [SimpleState::B(true), SimpleState::A, SimpleState::B(true)] {
+            assert!(!reenters(world, NextState::Pending(root)));
+        }
     }
 
     #[derive(Resource, Default, Debug)]

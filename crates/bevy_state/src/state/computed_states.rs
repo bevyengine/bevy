@@ -65,6 +65,18 @@ use super::{state_set::StateSet, states::States};
 ///     .init_state::<AppState>()
 ///     .add_computed_state::<InGame>();
 /// ```
+///
+/// # Transitions
+///
+/// [`OnExit`] and [`OnEnter`] run when the computed value changes, or when [`NextState::set`] restarts the
+/// source state with its current value.
+/// Pausing doesn't re-enter `InGame` above.
+///
+/// With a tuple of source states, they only run when the computed value changes.
+///
+/// [`OnExit`]: crate::state::OnExit
+/// [`OnEnter`]: crate::state::OnEnter
+/// [`NextState::set`]: crate::state::NextState::set
 pub trait ComputedStates: 'static + Send + Sync + Clone + PartialEq + Eq + Hash + Debug {
     /// The set of states from which the [`Self`] is derived.
     ///
@@ -75,7 +87,7 @@ pub trait ComputedStates: 'static + Send + Sync + Clone + PartialEq + Eq + Hash 
     /// For example, `(MapState, EnemyState)` is valid, as is `(MapState, Option<EnemyState>)`
     type SourceStates: StateSet;
 
-    /// Whether state transition schedules should be run when the state changes to the same value. Default is `true`.
+    /// Whether an unchanged computed state re-enters when its source state is restarted. Default is `true`.
     const ALLOW_SAME_STATE_TRANSITIONS: bool = true;
 
     /// Computes the next value of [`State<Self>`](crate::state::State).
