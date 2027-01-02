@@ -407,10 +407,12 @@ fn transform_gizmo_hover(
 }
 
 fn transform_gizmo_drag(
-    mut focus_query: Query<(Entity, &GlobalTransform, &mut Transform), With<TransformGizmoFocus>>,
+    mut focus_query: Query<
+        (Entity, &GlobalTransform, &mut Transform, Option<&ChildOf>),
+        With<TransformGizmoFocus>,
+    >,
     marked_cameras: Query<(&Camera, &GlobalTransform), With<TransformGizmoCamera>>,
     all_cameras: Query<(&Camera, &GlobalTransform)>,
-    parents: Query<&ChildOf>,
     globals: Query<&GlobalTransform>,
     primary_window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -429,7 +431,7 @@ fn transform_gizmo_drag(
     // Start drag
     if mouse.just_pressed(MouseButton::Left) && !state.active {
         if let Some(axis) = state.hovered_axis
-            && let Some((entity, global_tf, transform)) = focus_query.iter().next()
+            && let Some((entity, global_tf, transform, _)) = focus_query.iter().next()
         {
             let space = effective_space(&settings);
             let rotation = gizmo_rotation(global_tf, space);
@@ -497,7 +499,7 @@ fn transform_gizmo_drag(
         let Some(axis) = state.axis else {
             return;
         };
-        let Ok((_, global_tf, mut transform)) = focus_query.get_mut(drag_entity) else {
+        let Ok((_, global_tf, mut transform, child_of)) = focus_query.get_mut(drag_entity) else {
             return;
         };
 
@@ -505,9 +507,8 @@ fn transform_gizmo_drag(
         let rotation = gizmo_rotation(global_tf, space);
         let axis_dir = axis_direction(axis, rotation, cam_tf);
         let gizmo_origin = state.gizmo_origin;
-        let world_to_parent = parents
-            .get(drag_entity)
-            .and_then(|child_of| globals.get(child_of.parent()))
+        let world_to_parent = child_of
+            .and_then(|child_of| globals.get(child_of.parent()).ok())
             .map_or(Mat3A::IDENTITY, world_to_local);
 
         let Ok(ray) = camera.viewport_to_world(cam_tf, cursor_pos) else {
@@ -671,12 +672,7 @@ fn transform_gizmo_drag(
 /// The matrix that takes world-space vectors to the local space of `transform`, or the identity if
 /// a zero scale leaves it without an inverse.
 fn world_to_local(transform: &GlobalTransform) -> Mat3A {
-    transform
-        .affine()
-        .matrix3
-        .try_inverse()
-        .filter(Mat3A::is_finite)
-        .unwrap_or(Mat3A::IDENTITY)
+    transform.affine().matrix3.try_inverse().unwrap_or_default()
 }
 
 /// Get the world-space direction for a given axis.
