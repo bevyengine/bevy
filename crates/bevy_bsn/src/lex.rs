@@ -291,11 +291,11 @@ fn lex_string(input: Span) -> IResult<Span, SpannedToken> {
                 '\\' => out.push('\\'),
                 '"' => out.push('"'),
                 'x' => {
-                    if let Some(hex) = rest.get(..2)
-                        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && let Ok(byte) = u8::from_str_radix(hex, 16)
+                    if let Some(&[high, low]) = rest.as_bytes().first_chunk()
+                        && let Some(high) = char::from(high).to_digit(16)
+                        && let Some(low) = char::from(low).to_digit(16)
                     {
-                        out.push(byte as char);
+                        out.push(char::from((high * 16 + low) as u8));
                         input = rest.take_from(2);
                         continue;
                     }
