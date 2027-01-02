@@ -540,6 +540,29 @@ mod tests {
     }
 
     #[test]
+    fn floats_at_the_limits() {
+        for (text, value) in [
+            ("1.", 1.0),
+            ("1.e5", 1e5),
+            ("1.7976931348623157e308", f64::MAX),
+            ("5e-324", 5e-324),
+        ] {
+            assert_eq!(
+                Span::from(text).lex_all().unwrap(),
+                vec![Token::Float(value)],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_numbers_are_errors() {
+        for text in ["1e", "1e+", "0x", ".", "-."] {
+            assert!(Span::from(text).lex_all().is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn identifiers_that_start_with_a_bool() {
         assert_eq!(
             Span::from("true true_north falsehood::Foo false")
