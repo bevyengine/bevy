@@ -94,6 +94,12 @@ arrayvec = { version = "0.7", default-features = false }
 indexmap = { version = "2" }
 wgpu-types = "31"
 
+[dev-dependencies]
+# Reuse bevy_render's noop-backed test device to exercise render systems without a GPU adapter.
+bevy_render = { path = "../bevy_render", version = "0.20.0-dev", features = [
+  "test_utils",
+] }
+
 [lints]
 workspace = true
 
