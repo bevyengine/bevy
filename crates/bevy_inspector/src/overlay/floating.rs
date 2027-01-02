@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 use bevy_app::{App, PostUpdate, Update};
 use bevy_camera::Camera;
@@ -6,6 +6,7 @@ use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
     entity::Entity,
+    error::Result,
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
@@ -34,10 +35,13 @@ use bevy_ui::{
     Val2,
 };
 use bevy_ui_widgets::{
-    Dialog, DialogDragHandle, DialogResize, DockEdge, DockPanelContent, DockSystems, ValueChange,
+    ControlOrientation, Dialog, DialogDragHandle, DialogResize, DockNode, DockNodeId,
+    DockPanelContent, DockSplitChild, DockSystems, DockTree, ValueChange,
 };
 
-use super::{build_overlay_panels, InspectorPanels, OverlayDock, OverlayToolbar};
+use super::{
+    build_overlay_panels, overlay_dock_tree, InspectorPanels, OverlayDock, OverlayToolbar,
+};
 
 /// How the inspector overlay presents its panels, switched from the View menu of the overlay's
 /// toolbar. Panels keep their state when it changes.
@@ -75,9 +79,6 @@ const FLOATING_MIN_SIZE: Vec2 = Vec2::new(160.0, 96.0);
 const MARGIN: f32 = 8.0;
 const CASCADE: f32 = 24.0;
 const TITLE_HEIGHT: f32 = 28.0;
-const LEFT_SHARE: f32 = 1.0 / 5.3;
-const RIGHT_SHARE: f32 = 1.3 / 5.3;
-const BOTTOM_SHARE: f32 = 0.25;
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 struct FloatingPanels;
@@ -269,12 +270,12 @@ fn spawn_floating_panels(
     panels: Res<InspectorPanels>,
     view: OverlayView,
     mut commands: Commands,
-) {
+) -> Result {
     if *presentation != InspectorPresentation::Floating {
-        return;
+        return Ok(());
     }
     let Some(view) = view.size() else {
-        return;
+        return Ok(());
     };
     for (layer, children) in &layers {
         let spawned: Vec<&str> = children
@@ -283,16 +284,20 @@ fn spawn_floating_panels(
             .filter_map(|&child| boxes.get(child).ok())
             .map(|panel| panel.0.as_str())
             .collect();
-        for (key, panel) in panels.iter() {
-            if spawned.contains(&key) {
+        if panels.iter().all(|(key, _)| spawned.contains(&key)) {
+            continue;
+        }
+        for (key, rect) in default_rects(&overlay_dock_tree(&panels)?.0, view) {
+            if spawned.contains(&key.as_str()) {
                 continue;
             }
-            let rect = keep_in_view(default_rect(&panels, key, view), view);
+            let title = panels.get(&key).map_or(key.as_str(), |panel| panel.title());
             commands
-                .spawn_scene(floating_panel(key, panel.title(), rect))
+                .spawn_scene(floating_panel(&key, title, rect))
                 .insert(ChildOf(layer));
         }
     }
+    Ok(())
 }
 
 fn keep_floating_panels_in_view(
@@ -400,63 +405,129 @@ fn host_panel_bodies(
     }
 }
 
-fn default_rect(panels: &InspectorPanels, key: &str, view: Vec2) -> Rect {
-    let edge_of = |key: &str| panels.get(key).map(|panel| default_edge(panels, panel));
-    let edge = edge_of(key).unwrap_or(DockEdge::Bottom);
-    let shared: Vec<&str> = panels
-        .iter()
-        .map(|(other, _)| other)
-        .filter(|other| edge_of(other) == Some(edge))
-        .collect();
-    let index = shared.iter().position(|other| *other == key).unwrap_or(0);
-    placement_rect(edge, index, shared.len(), view)
+/// Where the panels of `tree` start: each group takes the area it has in the dock, and its tabs
+/// share that area along the side where more of them fit.
+fn default_rects(tree: &DockTree, view: Vec2) -> Vec<(String, Rect)> {
+    let mut rects = Vec::new();
+    let area = Rect::from_corners(Vec2::splat(MARGIN), view - MARGIN);
+    add_group_rects(tree, tree.root(), area, view, &mut rects);
+    rects
 }
 
-fn default_edge(panels: &InspectorPanels, panel: &super::InspectorPanel) -> DockEdge {
-    let mut current = panel.placement();
-    for _ in 0..=panels.iter().count() {
-        let Some(reference) = current.reference() else {
-            break;
-        };
-        match panels.get(reference) {
-            Some(referenced) if reference != InspectorPanels::APP => {
-                current = referenced.placement();
+fn add_group_rects(
+    tree: &DockTree,
+    node: DockNodeId,
+    area: Rect,
+    view: Vec2,
+    rects: &mut Vec<(String, Rect)>,
+) {
+    match tree.node(node) {
+        Some(DockNode::Split(split)) => {
+            let along = axis(split.orientation());
+            let children = split.children();
+            let gaps = MARGIN * (children.len() as f32 - 1.0);
+            let lengths = split_lengths(tree, children, along, area.size().dot(along) - gaps);
+            let mut start = area.min;
+            for (child, length) in children.iter().zip(lengths) {
+                let extent = along * length;
+                let end = start + extent + (area.max - start) * (Vec2::ONE - along);
+                add_group_rects(
+                    tree,
+                    child.node,
+                    Rect {
+                        min: start,
+                        max: end,
+                    },
+                    view,
+                    rects,
+                );
+                start += extent + along * MARGIN;
             }
-            _ => break,
+        }
+        Some(DockNode::Leaf(leaf)) => {
+            let size = area.size();
+            let fits = size / FLOATING_MIN_SIZE;
+            let along = if fits.x > fits.y { Vec2::X } else { Vec2::Y };
+            let across = Vec2::ONE - along;
+            let spare = (size - FLOATING_MIN_SIZE).dot(across).max(0.0);
+            for (index, tab) in leaf.tabs().iter().enumerate() {
+                let (start, length, cascade) = tile(
+                    area.min.dot(along),
+                    size.dot(along),
+                    index,
+                    leaf.tabs().len(),
+                    FLOATING_MIN_SIZE.dot(along),
+                );
+                let min = along * start + across * (area.min + cascade.min(spare));
+                let max = along * (start + length) + across * area.max;
+                let rect = Rect {
+                    min: min.round(),
+                    max: max.round(),
+                };
+                rects.push((tab.panel.as_str().into(), keep_in_view(rect, view)));
+            }
+        }
+        None => {}
+    }
+}
+
+/// Shares `length` by the sizes of `children`, with at least the space their boxes need.
+fn split_lengths(
+    tree: &DockTree,
+    children: &[DockSplitChild],
+    along: Vec2,
+    length: f32,
+) -> Vec<f32> {
+    let needed: Vec<f32> = children
+        .iter()
+        .map(|child| needed_size(tree, child.node).dot(along))
+        .collect();
+    let mut lengths: Vec<Option<f32>> = vec![None; children.len()];
+    loop {
+        let taken: f32 = lengths.iter().flatten().sum();
+        let weights: f32 = children
+            .iter()
+            .zip(&lengths)
+            .filter(|(_, length)| length.is_none())
+            .map(|(child, _)| child.size)
+            .sum();
+        let share = |child: &DockSplitChild| (length - taken).max(0.0) * child.size / weights;
+        let short = (0..children.len())
+            .find(|&index| lengths[index].is_none() && share(&children[index]) < needed[index]);
+        match short {
+            Some(index) => lengths[index] = Some(needed[index]),
+            None => {
+                return children
+                    .iter()
+                    .zip(&lengths)
+                    .map(|(child, length)| length.unwrap_or_else(|| share(child)))
+                    .collect();
+            }
         }
     }
-    current.side()
 }
 
-fn placement_rect(edge: DockEdge, index: usize, count: usize, view: Vec2) -> Rect {
-    let left_width = (view.x * LEFT_SHARE).round().max(FLOATING_MIN_SIZE.x);
-    let right_width = (view.x * RIGHT_SHARE).round().max(FLOATING_MIN_SIZE.x);
-    match edge {
-        DockEdge::Left | DockEdge::Right => {
-            let (y, height, cascade) = tile(
-                MARGIN,
-                view.y - 2.0 * MARGIN,
-                index,
-                count,
-                FLOATING_MIN_SIZE.y,
-            );
-            let (x, width) = match edge {
-                DockEdge::Left => (MARGIN + cascade, left_width),
-                _ => (view.x - MARGIN - right_width - cascade, right_width),
-            };
-            Rect::new(x, y, x + width, y + height)
+fn needed_size(tree: &DockTree, node: DockNodeId) -> Vec2 {
+    match tree.node(node) {
+        Some(DockNode::Split(split)) => {
+            let along = axis(split.orientation());
+            let children = split.children();
+            let sizes = children.iter().map(|child| needed_size(tree, child.node));
+            let (sum, max) = sizes.fold((Vec2::ZERO, Vec2::ZERO), |(sum, max), size| {
+                (sum + size, max.max(size))
+            });
+            let gaps = MARGIN * (children.len() as f32 - 1.0);
+            along * (sum + gaps) + (Vec2::ONE - along) * max
         }
-        DockEdge::Top | DockEdge::Bottom => {
-            let start = 2.0 * MARGIN + left_width;
-            let end = view.x - 2.0 * MARGIN - right_width;
-            let (x, width, cascade) = tile(start, end - start, index, count, FLOATING_MIN_SIZE.x);
-            let height = (view.y * BOTTOM_SHARE).round().max(FLOATING_MIN_SIZE.y);
-            let y = match edge {
-                DockEdge::Top => MARGIN + cascade,
-                _ => view.y - MARGIN - height - cascade,
-            };
-            Rect::new(x, y, x + width, y + height)
-        }
+        Some(DockNode::Leaf(leaf)) if !leaf.tabs().is_empty() => FLOATING_MIN_SIZE,
+        _ => Vec2::ZERO,
+    }
+}
+
+fn axis(orientation: ControlOrientation) -> Vec2 {
+    match orientation {
+        ControlOrientation::Horizontal => Vec2::X,
+        ControlOrientation::Vertical => Vec2::Y,
     }
 }
 
@@ -525,7 +596,7 @@ mod tests {
         pointer::{Location, PointerButton, PointerId},
     };
     use bevy_ui::{IsDefaultUiCamera, NodeEdge};
-    use bevy_ui_widgets::{DialogPlugin, DialogResizeHandle};
+    use bevy_ui_widgets::{DialogPlugin, DialogResizeHandle, DockEdge};
     use bevy_window::{PrimaryWindow, Window, WindowRef, WindowResolution};
 
     const VIEW: Vec2 = Vec2::new(1280.0, 720.0);
@@ -951,6 +1022,50 @@ mod tests {
         assert!(stats.min.x > entities.max.x && stats.max.x < details.min.x);
         for rect in rects(&mut app) {
             assert!(inside(rect, VIEW));
+        }
+    }
+
+    #[test]
+    fn a_box_starts_over_the_group_its_panel_has_in_the_dock() {
+        let mut tree = DockTree::new();
+        let app_view = tree.root();
+        tree.set_persistent(app_view, true).unwrap();
+        let (left, _) = tree.split(app_view, DockEdge::Left, "left").unwrap();
+        let split = tree.parent_of(left).unwrap();
+        tree.set_sizes(split, &[1.0, 3.0]).unwrap();
+        tree.split(app_view, DockEdge::Bottom, "first").unwrap();
+        let (bottom, _) = tree.find_panel("first").unwrap();
+        tree.add_tab(bottom, "second").unwrap();
+
+        let view = Vec2::new(424.0, 224.0) + 2.0 * MARGIN;
+        let rects = default_rects(&tree, view);
+        let rect = |key: &str| rects.iter().find(|(panel, _)| panel == key).unwrap().1;
+        assert_eq!(rects.len(), 3);
+        assert_eq!(rect("left").height(), 224.0);
+        assert!(rect("left").max.x < view.x / 2.0);
+        for key in ["first", "second"] {
+            assert!(rect(key).min.y > view.y / 2.0);
+            assert_eq!(rect(key).max.y, view.y - MARGIN);
+        }
+        assert_eq!(rect("second").max.x, view.x - MARGIN);
+    }
+
+    #[test]
+    fn boxes_start_apart_in_small_views() {
+        let mut app = floating_app();
+        let world = app.world_mut();
+        let (tree, _) = overlay_dock_tree(world.resource::<InspectorPanels>()).unwrap();
+        for view in [Vec2::new(640.0, 480.0), Vec2::new(1280.0, 240.0)] {
+            let rects = default_rects(&tree, view);
+            for (index, (key, rect)) in rects.iter().enumerate() {
+                assert!(inside(*rect, view), "{key} {rect:?}");
+                for (other, other_rect) in &rects[index + 1..] {
+                    assert!(
+                        rect.intersect(*other_rect).is_empty(),
+                        "{key} {rect:?} {other} {other_rect:?}"
+                    );
+                }
+            }
         }
     }
 
