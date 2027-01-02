@@ -333,55 +333,55 @@ impl PipelineCache {
 
     /// Get the render pipeline descriptor a cached render pipeline was inserted from.
     ///
-    /// See [`PipelineCache::queue_render_pipeline()`].
+    /// Returns `None` if the pipeline ID is invalid, refers to a non-render pipeline, or has been
+    /// queued but has not yet been processed by [`PipelineCache::process_queue()`].
     ///
-    /// **Note**: Be careful calling this method. It will panic if called with a pipeline that
-    /// has been queued but has not yet been processed by [`PipelineCache::process_queue()`].
+    /// See [`PipelineCache::queue_render_pipeline()`].
     #[inline]
     pub fn get_render_pipeline_descriptor(
         &self,
         id: CachedRenderPipelineId,
-    ) -> &RenderPipelineDescriptor {
-        match &self.pipelines[id.id()].descriptor {
-            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => descriptor,
+    ) -> Option<&RenderPipelineDescriptor> {
+        match &self.pipelines.get(id.id())?.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => Some(descriptor),
             PipelineDescriptor::ComputePipelineDescriptor(_)
-            | PipelineDescriptor::MeshPipelineDescriptor(_) => unreachable!(),
+            | PipelineDescriptor::MeshPipelineDescriptor(_) => None,
         }
     }
 
-    /// Get the compute pipeline descriptor a cached render pipeline was inserted from.
+    /// Get the compute pipeline descriptor a cached compute pipeline was inserted from.
+    ///
+    /// Returns `None` if the pipeline ID is invalid, refers to a non-compute pipeline, or has been
+    /// queued but has not yet been processed by [`PipelineCache::process_queue()`].
     ///
     /// See [`PipelineCache::queue_compute_pipeline()`].
-    ///
-    /// **Note**: Be careful calling this method. It will panic if called with a pipeline that
-    /// has been queued but has not yet been processed by [`PipelineCache::process_queue()`].
     #[inline]
     pub fn get_compute_pipeline_descriptor(
         &self,
         id: CachedComputePipelineId,
-    ) -> &ComputePipelineDescriptor {
-        match &self.pipelines[id.id()].descriptor {
+    ) -> Option<&ComputePipelineDescriptor> {
+        match &self.pipelines.get(id.id())?.descriptor {
+            PipelineDescriptor::ComputePipelineDescriptor(descriptor) => Some(descriptor),
             PipelineDescriptor::RenderPipelineDescriptor(_)
-            | PipelineDescriptor::MeshPipelineDescriptor(_) => unreachable!(),
-            PipelineDescriptor::ComputePipelineDescriptor(descriptor) => descriptor,
+            | PipelineDescriptor::MeshPipelineDescriptor(_) => None,
         }
     }
 
     /// Get the mesh pipeline descriptor a cached mesh pipeline was inserted from.
     ///
-    /// See [`PipelineCache::queue_mesh_pipeline()`].
+    /// Returns `None` if the pipeline ID is invalid, refers to a non-mesh pipeline, or has been
+    /// queued but has not yet been processed by [`PipelineCache::process_queue()`].
     ///
-    /// **Note**: Be careful calling this method. It will panic if called with a pipeline that
-    /// has been queued but has not yet been processed by [`PipelineCache::process_queue()`].
+    /// See [`PipelineCache::queue_mesh_pipeline()`].
     #[inline]
     pub fn get_mesh_pipeline_descriptor(
         &self,
         id: CachedRenderPipelineId,
-    ) -> &MeshPipelineDescriptor {
-        match &self.pipelines[id.id()].descriptor {
+    ) -> Option<&MeshPipelineDescriptor> {
+        match &self.pipelines.get(id.id())?.descriptor {
+            PipelineDescriptor::MeshPipelineDescriptor(descriptor) => Some(descriptor),
             PipelineDescriptor::RenderPipelineDescriptor(_)
-            | PipelineDescriptor::ComputePipelineDescriptor(_) => unreachable!(),
-            PipelineDescriptor::MeshPipelineDescriptor(descriptor) => descriptor,
+            | PipelineDescriptor::ComputePipelineDescriptor(_) => None,
         }
     }
 
@@ -1111,5 +1111,209 @@ fn create_pipeline_task(
     match bevy_tasks::block_on(task) {
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),
         Err(err) => CachedPipelineState::Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::create_dummy_device;
+    use bevy_material::descriptor::MeshState;
+    use bevy_mesh::{
+        MeshAttributeCompressionFlags, MeshVertexAttribute, MeshVertexBufferLayout,
+        VertexBufferLayout, VertexFormat,
+    };
+
+    fn dummy_render_descriptor(label: &'static str) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            label: Some(label.into()),
+            layout: Vec::new(),
+            immediate_size: 0,
+            vertex: VertexState {
+                shader: Handle::default(),
+                shader_defs: Vec::new(),
+                entry_point: None,
+                constants: Vec::new(),
+                buffers: Vec::new(),
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: None,
+            zero_initialize_workgroup_memory: true,
+        }
+    }
+
+    fn dummy_compute_descriptor(label: &'static str) -> ComputePipelineDescriptor {
+        ComputePipelineDescriptor {
+            label: Some(label.into()),
+            layout: Vec::new(),
+            immediate_size: 0,
+            shader: Handle::default(),
+            shader_defs: Vec::new(),
+            entry_point: None,
+            constants: Vec::new(),
+            zero_initialize_workgroup_memory: true,
+        }
+    }
+
+    fn dummy_mesh_descriptor(label: &'static str) -> MeshPipelineDescriptor {
+        MeshPipelineDescriptor {
+            label: Some(label.into()),
+            layout: Vec::new(),
+            immediate_size: 0,
+            task: None,
+            mesh: MeshState {
+                shader: Handle::default(),
+                shader_defs: Vec::new(),
+                entry_point: None,
+                constants: Vec::new(),
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: None,
+            zero_initialize_workgroup_memory: true,
+        }
+    }
+
+    #[test]
+    fn descriptor_getters_return_none_while_queued_or_mismatched() {
+        let (device, _queue) = create_dummy_device();
+        let mut cache = PipelineCache::new(device, true);
+
+        assert!(cache
+            .get_render_pipeline_descriptor(CachedRenderPipelineId::INVALID)
+            .is_none());
+        assert!(cache
+            .get_compute_pipeline_descriptor(CachedComputePipelineId::INVALID)
+            .is_none());
+        assert!(cache
+            .get_mesh_pipeline_descriptor(CachedRenderPipelineId::INVALID)
+            .is_none());
+
+        let render_id = cache.queue_render_pipeline(dummy_render_descriptor("render"));
+        let compute_id = cache.queue_compute_pipeline(dummy_compute_descriptor("compute"));
+        let mesh_id = cache.queue_mesh_pipeline(dummy_mesh_descriptor("mesh"));
+
+        // Newly queued pipelines sit in `new_pipelines` until `process_queue` runs.
+        assert!(cache.get_render_pipeline_descriptor(render_id).is_none());
+        assert!(cache.get_compute_pipeline_descriptor(compute_id).is_none());
+        assert!(cache.get_mesh_pipeline_descriptor(mesh_id).is_none());
+
+        cache.process_queue();
+
+        assert_eq!(
+            cache
+                .get_render_pipeline_descriptor(render_id)
+                .and_then(|d| d.label.as_deref()),
+            Some("render")
+        );
+        assert_eq!(
+            cache
+                .get_compute_pipeline_descriptor(compute_id)
+                .and_then(|d| d.label.as_deref()),
+            Some("compute")
+        );
+        assert_eq!(
+            cache
+                .get_mesh_pipeline_descriptor(mesh_id)
+                .and_then(|d| d.label.as_deref()),
+            Some("mesh")
+        );
+
+        // Cross-kind lookups return `None` instead of panicking.
+        assert!(cache.get_mesh_pipeline_descriptor(render_id).is_none());
+        assert!(cache.get_render_pipeline_descriptor(mesh_id).is_none());
+    }
+
+    #[test]
+    fn specialized_mesh_pipelines_do_not_panic_before_process_queue() {
+        struct DummySpecializedMeshPipeline;
+
+        impl SpecializedMeshPipeline for DummySpecializedMeshPipeline {
+            type Key = ();
+
+            fn specialize(
+                &self,
+                _key: Self::Key,
+                layout: &bevy_mesh::MeshVertexBufferLayoutRef,
+            ) -> Result<RenderPipelineDescriptor, SpecializedMeshPipelineError> {
+                let mut desc = dummy_render_descriptor("specialized_mesh");
+                desc.vertex.buffers =
+                    vec![layout.0.get_layout(&[POSITION.at_shader_location(0)])?];
+                Ok(desc)
+            }
+        }
+
+        const POSITION: MeshVertexAttribute =
+            MeshVertexAttribute::new("Position", 0, VertexFormat::Float32x3);
+        const EXTRA_A: MeshVertexAttribute =
+            MeshVertexAttribute::new("ExtraA", 1000, VertexFormat::Float32);
+        const EXTRA_B: MeshVertexAttribute =
+            MeshVertexAttribute::new("ExtraB", 1001, VertexFormat::Float32);
+
+        let (device, _queue) = create_dummy_device();
+        let cache = PipelineCache::new(device, true);
+        let mut pipelines = SpecializedMeshPipelines::<DummySpecializedMeshPipeline>::default();
+        let mut layouts = bevy_mesh::MeshVertexBufferLayouts::default();
+
+        let layout_a = layouts.insert(MeshVertexBufferLayout::new(
+            vec![POSITION.id, EXTRA_A.id],
+            VertexBufferLayout::from_vertex_formats(
+                VertexStepMode::Vertex,
+                vec![POSITION.format, EXTRA_A.format],
+            ),
+            MeshAttributeCompressionFlags::empty(),
+        ));
+        let layout_b = layouts.insert(MeshVertexBufferLayout::new(
+            vec![POSITION.id, EXTRA_B.id],
+            VertexBufferLayout::from_vertex_formats(
+                VertexStepMode::Vertex,
+                vec![POSITION.format, EXTRA_B.format],
+            ),
+            MeshAttributeCompressionFlags::empty(),
+        ));
+
+        let id_a = pipelines
+            .specialize(&cache, &DummySpecializedMeshPipeline, (), &layout_a)
+            .unwrap();
+        let id_b = pipelines
+            .specialize(&cache, &DummySpecializedMeshPipeline, (), &layout_b)
+            .unwrap();
+        assert_eq!(id_a, id_b);
+    }
+
+    #[test]
+    fn specializer_variants_do_not_panic_before_process_queue() {
+        #[derive(Clone, Hash, PartialEq, Eq)]
+        struct NonCanonicalKey(u32);
+
+        impl SpecializerKey for NonCanonicalKey {
+            const IS_CANONICAL: bool = false;
+            type Canonical = ();
+        }
+
+        struct DummySpecializer;
+
+        impl Specializer<RenderPipeline> for DummySpecializer {
+            type Key = NonCanonicalKey;
+
+            fn specialize(
+                &self,
+                _key: Self::Key,
+                _descriptor: &mut RenderPipelineDescriptor,
+            ) -> Result<Canonical<Self::Key>, bevy_ecs::error::BevyError> {
+                Ok(())
+            }
+        }
+
+        let (device, _queue) = create_dummy_device();
+        let cache = PipelineCache::new(device, true);
+        let mut variants = Variants::new(DummySpecializer, dummy_render_descriptor("variant"));
+
+        let id_a = variants.specialize(&cache, NonCanonicalKey(1)).unwrap();
+        let id_b = variants.specialize(&cache, NonCanonicalKey(2)).unwrap();
+        assert_eq!(id_a, id_b);
     }
 }

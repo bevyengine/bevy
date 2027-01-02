@@ -27,7 +27,10 @@ pub trait Specializable {
     type Descriptor: PartialEq + Clone + Send + Sync;
     type CachedId: Clone + Send + Sync;
     fn queue(pipeline_cache: &PipelineCache, descriptor: Self::Descriptor) -> Self::CachedId;
-    fn get_descriptor(pipeline_cache: &PipelineCache, id: Self::CachedId) -> &Self::Descriptor;
+    fn get_descriptor(
+        pipeline_cache: &PipelineCache,
+        id: Self::CachedId,
+    ) -> Option<&Self::Descriptor>;
 }
 
 impl Specializable for RenderPipeline {
@@ -41,7 +44,7 @@ impl Specializable for RenderPipeline {
     fn get_descriptor(
         pipeline_cache: &PipelineCache,
         id: CachedRenderPipelineId,
-    ) -> &Self::Descriptor {
+    ) -> Option<&Self::Descriptor> {
         pipeline_cache.get_render_pipeline_descriptor(id)
     }
 }
@@ -58,7 +61,7 @@ impl Specializable for ComputePipeline {
     fn get_descriptor(
         pipeline_cache: &PipelineCache,
         id: CachedComputePipelineId,
-    ) -> &Self::Descriptor {
+    ) -> Option<&Self::Descriptor> {
         pipeline_cache.get_compute_pipeline_descriptor(id)
     }
 }
@@ -327,20 +330,20 @@ impl<T: Specializable, S: Specializer<T>> Variants<T, S> {
 
         let id = match secondary_cache.entry(canonical_key) {
             Entry::Occupied(entry) => {
-                if cfg!(debug_assertions) {
-                    let stored_descriptor =
-                        <T as Specializable>::get_descriptor(pipeline_cache, entry.get().clone());
-                    if &descriptor != stored_descriptor {
-                        error!(
-                            "Invalid Specializer<{}> impl for {}: the cached descriptor \
-                            is not equal to the generated descriptor for the given key. \
-                            This means the Specializer implementation uses unused information \
-                            from the key to specialize the pipeline. This is not allowed \
-                            because it would invalidate the cache.",
-                            core::any::type_name::<T>(),
-                            core::any::type_name::<S>()
-                        );
-                    }
+                if cfg!(debug_assertions)
+                    && let Some(stored_descriptor) =
+                        <T as Specializable>::get_descriptor(pipeline_cache, entry.get().clone())
+                    && &descriptor != stored_descriptor
+                {
+                    error!(
+                        "Invalid Specializer<{}> impl for {}: the cached descriptor \
+                        is not equal to the generated descriptor for the given key. \
+                        This means the Specializer implementation uses unused information \
+                        from the key to specialize the pipeline. This is not allowed \
+                        because it would invalidate the cache.",
+                        core::any::type_name::<T>(),
+                        core::any::type_name::<S>()
+                    );
                 }
                 entry.into_mut().clone()
             }
