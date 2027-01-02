@@ -1346,15 +1346,13 @@ fn prepare_uinodes(
         };
     }
 
+    dirty.clear();
+
     // `UiMeta` is recreated empty after render device recovery, so the arena must be rebuilt.
     let full_rebuild = arena.needs_compaction() || (arena.top > 0 && ui_meta.vertices.is_empty());
     if full_rebuild {
         arena.reset();
         ui_meta.vertices.clear();
-    }
-
-    dirty.clear();
-    if full_rebuild {
         dirty.extend(extracted_styles.uinodes.keys().copied());
         dirty.extend(extracted_glyph_layouts.uinodes.keys().copied());
     } else {
