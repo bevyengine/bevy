@@ -1167,6 +1167,8 @@ unsafe impl<'w> SystemParam for DeferredWorld<'w> {
 ///
 /// The supplied lifetime parameter is the [`SystemParam`]s `'s` lifetime.
 ///
+/// For reusing allocations across system runs, consider using [`Scratch`] instead.
+///
 /// # Examples
 ///
 /// ```
@@ -1272,6 +1274,8 @@ unsafe impl<'w> SystemParam for DeferredWorld<'w> {
 /// // .add_systems(reset_to_system(my_config))
 /// # assert_is_system(reset_to_system(Config(10)));
 /// ```
+///
+/// [`Scratch`]: crate::system::scratch::Scratch
 #[derive(Debug)]
 pub struct Local<'s, T: FromWorld + Send + 'static>(pub(crate) &'s mut T);
 
