@@ -1723,35 +1723,50 @@ impl Image {
     /// For 2D textures, Z is the layer number. For 1D textures, Y and Z are ignored.
     #[inline(always)]
     pub fn pixel_data_offset(&self, coords: UVec3) -> Result<usize, TextureAccessError> {
-        let width = self.texture_descriptor.size.width;
-        let height = self.texture_descriptor.size.height;
-        let depth = self.texture_descriptor.size.depth_or_array_layers;
+        let descriptor = &self.texture_descriptor;
+        let size = descriptor.size;
+        let bytes_per_pixel = descriptor.format.pixel_size()?;
 
-        let pixel_size = self.texture_descriptor.format.pixel_size()?;
-        let pixel_offset = match self.texture_descriptor.dimension {
-            TextureDimension::D3 | TextureDimension::D2 => {
-                if coords.x >= width || coords.y >= height || coords.z >= depth {
-                    return Err(TextureAccessError::OutOfBounds {
-                        x: coords.x,
-                        y: coords.y,
-                        z: coords.z,
-                    });
-                }
-                coords.z * height * width + coords.y * width + coords.x
-            }
-            TextureDimension::D1 => {
-                if coords.x >= width {
-                    return Err(TextureAccessError::OutOfBounds {
-                        x: coords.x,
-                        y: coords.y,
-                        z: coords.z,
-                    });
-                }
-                coords.x
+        let out_of_bounds = match descriptor.dimension {
+            TextureDimension::D1 => coords.x >= size.width,
+            TextureDimension::D2 | TextureDimension::D3 => {
+                coords.x >= size.width
+                    || coords.y >= size.height
+                    || coords.z >= size.depth_or_array_layers
             }
         };
+        if out_of_bounds {
+            return Err(TextureAccessError::OutOfBounds {
+                x: coords.x,
+                y: coords.y,
+                z: coords.z,
+            });
+        }
 
-        Ok(pixel_offset as usize * pixel_size)
+        let x = coords.x as usize;
+        if descriptor.dimension == TextureDimension::D1 {
+            return Ok(x * bytes_per_pixel);
+        }
+
+        let y = coords.y as usize;
+        let z = coords.z as usize;
+        let width = size.width as usize;
+        let height = size.height as usize;
+        let mut z_stride = width * height;
+
+        // In layer-major 2D array textures, each layer contains its entire
+        // mip chain before the next layer begins.
+        let is_layer_major_2d = descriptor.dimension == TextureDimension::D2
+            && self.data_order == TextureDataOrder::LayerMajor;
+        if z > 0 && is_layer_major_2d {
+            for level in 1..descriptor.mip_level_count {
+                let mip_size = size.mip_level_size(level, TextureDimension::D2);
+                z_stride += mip_size.width as usize * mip_size.height as usize;
+            }
+        }
+
+        let pixel_index = z * z_stride + y * width + x;
+        Ok(pixel_index * bytes_per_pixel)
     }
 
     /// Get a reference to the data bytes where a specific pixel's value is stored.
@@ -2667,6 +2682,55 @@ mod test {
             .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         assert_eq!(channels, [32768, 32768, 32768, 65535]);
+    }
+
+    #[test]
+    fn pixel_offsets_with_mips() {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: 5,
+                height: 2,
+                depth_or_array_layers: 3,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        image.texture_descriptor.mip_level_count = 3;
+        let second_layer_start = UVec3::new(0, 0, 1);
+        let last_base_pixel = UVec3::new(4, 1, 2); // Third layer, mip 0
+
+        let bytes_per_pixel = 4; // RGBA8
+        let base_bytes = 5 * 2 * bytes_per_pixel;
+        let layer_bytes = base_bytes + (2 + 1) * bytes_per_pixel; // 2×1 and 1×1 mips
+        let last_pixel_offset = base_bytes - bytes_per_pixel;
+
+        image.data_order = TextureDataOrder::LayerMajor;
+        assert_eq!(
+            image.pixel_data_offset(second_layer_start).unwrap(),
+            layer_bytes
+        );
+        assert_eq!(
+            image.pixel_data_offset(last_base_pixel).unwrap(),
+            2 * layer_bytes + last_pixel_offset
+        );
+
+        image.data_order = TextureDataOrder::MipMajor;
+        assert_eq!(
+            image.pixel_data_offset(second_layer_start).unwrap(),
+            base_bytes
+        );
+        assert_eq!(
+            image.pixel_data_offset(last_base_pixel).unwrap(),
+            2 * base_bytes + last_pixel_offset
+        );
+
+        image.texture_descriptor.dimension = TextureDimension::D3;
+        image.data_order = TextureDataOrder::LayerMajor;
+        assert_eq!(
+            image.pixel_data_offset(last_base_pixel).unwrap(),
+            2 * base_bytes + last_pixel_offset
+        );
     }
 
     #[test]
