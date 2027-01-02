@@ -253,6 +253,8 @@ impl SpecializedRenderPipeline for DeferredLightingLayout {
                 shader_defs.push("TONEMAP_METHOD_TONY_MC_MAPFACE".into());
             } else if method == MeshPipelineKey::TONEMAP_METHOD_PBR_NEUTRAL {
                 shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into());
+            } else if method == MeshPipelineKey::TONEMAP_METHOD_CUSTOM_LUT {
+                shader_defs.push("TONEMAP_METHOD_CUSTOM_LUT".into());
             }
 
             // Debanding is tied to tonemapping in the shader, cannot run without it.

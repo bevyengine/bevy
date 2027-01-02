@@ -210,6 +210,8 @@ fn next_tonemap(tonemapping: &Tonemapping) -> Tonemapping {
         Tonemapping::ReinhardLuminance => Tonemapping::SomewhatBoringDisplayTransform,
         Tonemapping::SomewhatBoringDisplayTransform => Tonemapping::TonyMcMapface,
         Tonemapping::TonyMcMapface => Tonemapping::KhronosPbrNeutral,
-        Tonemapping::None | Tonemapping::KhronosPbrNeutral => Tonemapping::Linear,
+        Tonemapping::None | Tonemapping::KhronosPbrNeutral | Tonemapping::CustomLut(_) => {
+            Tonemapping::Linear
+        }
     }
 }
