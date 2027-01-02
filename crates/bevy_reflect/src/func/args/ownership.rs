@@ -63,6 +63,7 @@ impl<T> GetOwnership for &'_ mut T {
 /// [`impl_function_traits`]: crate::func::macros::impl_function_traits
 macro_rules! impl_get_ownership {
     (
+        $(#[$meta:meta])*
         $ty: ty
         $(;
             < $($T: ident $(: $T1: tt $(+ $T2: tt)*)?),* >
@@ -74,6 +75,7 @@ macro_rules! impl_get_ownership {
             where $($U: ty $(: $U1: tt $(+ $U2: tt)*)?),*
         )?
     ) => {
+        $(#[$meta])*
         impl <
             $($($T $(: $T1 $(+ $T2)*)?),*)?
             $(, $(const $N : $size),*)?

@@ -4688,3 +4688,36 @@ fn hidden_absolute_nodes_are_laid_out() {
     let child = app.world().get::<ComputedNode>(child).unwrap();
     assert_eq!(child.inverse_scale_factor(), 0.5);
 }
+
+#[test]
+fn text_does_not_wrap_when_max_width_is_slightly_short() {
+    let mut app = setup_ui_text_test_app();
+    let text = app
+        .world_mut()
+        .spawn((
+            Text::new("ab abc"),
+            TextFont::default()
+                .with_family("Fira Mono")
+                .with_font_size(20.),
+            Node::default(),
+        ))
+        .id();
+    app.update();
+    let line = app
+        .world()
+        .get::<bevy_text::TextLayoutInfo>(text)
+        .unwrap()
+        .size;
+
+    for delta in [0.00001, 0.001] {
+        *app.world_mut().get_mut::<Node>(text).unwrap() = Node {
+            max_width: px(line.x - delta),
+            ..default()
+        };
+        app.update();
+
+        let computed = app.world().get::<ComputedNode>(text).unwrap();
+        let info = app.world().get::<bevy_text::TextLayoutInfo>(text).unwrap();
+        assert_eq!((computed.size.y, info.size.y), (line.y, line.y));
+    }
+}

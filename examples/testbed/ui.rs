@@ -49,6 +49,7 @@ fn main() {
         OnEnter(Scene::EllipticalBorderRadius),
         elliptical_border_radius::setup,
     )
+    .add_systems(OnEnter(Scene::Outlines), outlines::setup)
     .add_systems(OnEnter(Scene::BoxShadow), box_shadow::setup)
     .add_systems(OnEnter(Scene::TextWrap), text_wrap::setup)
     .add_systems(OnEnter(Scene::Overflow), overflow::setup)
@@ -122,6 +123,7 @@ enum Scene {
     GridLanes,
     Borders,
     EllipticalBorderRadius,
+    Outlines,
     BoxShadow,
     TextWrap,
     Overflow,
@@ -160,6 +162,7 @@ impl Scene {
         Scene::GridLanes,
         Scene::Borders,
         Scene::EllipticalBorderRadius,
+        Scene::Outlines,
         Scene::BoxShadow,
         Scene::TextWrap,
         Scene::Overflow,
@@ -1963,6 +1966,54 @@ mod elliptical_border_radius {
                         ..default()
                     }),
                 ));
+            });
+    }
+}
+
+mod outlines {
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::Outlines)));
+        commands
+            .spawn((
+                Node {
+                    display: Display::Grid,
+                    grid_template_columns: RepeatedGridTrack::px(5, 160.),
+                    grid_template_rows: RepeatedGridTrack::px(5, 80.),
+                    column_gap: px(50),
+                    row_gap: px(40),
+                    margin: UiRect::AUTO,
+                    ..default()
+                },
+                DespawnOnExit(super::Scene::Outlines),
+            ))
+            .with_children(|builder| {
+                for (label, border_radius) in [
+                    ("0", BorderRadius::ZERO),
+                    ("2", BorderRadius::all(px(2))),
+                    ("10", BorderRadius::all(px(10))),
+                    ("left 10", BorderRadius::left(px(10))),
+                    ("max", BorderRadius::MAX),
+                ] {
+                    // Outlines inset by more than the border radius should have square corners.
+                    for offset in [8., 0., -4., -12., -24.] {
+                        builder.spawn((
+                            Node {
+                                border_radius,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                            BackgroundColor(DARK_SLATE_GRAY.into()),
+                            Outline::new(px(4), px(offset), YELLOW.into()),
+                            children![(
+                                Text::new(format!("radius: {label}\noffset: {offset}")),
+                                TextFont::from_font_size(10.),
+                            )],
+                        ));
+                    }
+                }
             });
     }
 }
