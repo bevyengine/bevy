@@ -26,8 +26,9 @@ use bevy::{
     color::palettes::basic::*,
     picking::hover::Hovered,
     prelude::*,
+    text::FontSourceTemplate,
     ui::Pressed,
-    ui_widgets::{observe, Activate, Button},
+    ui_widgets::{Activate, Button},
 };
 
 fn main() {
@@ -45,39 +46,38 @@ const NORMAL_BUTTON: Color = Color::srgb(0.15, 0.15, 0.15);
 const HOVERED_BUTTON: Color = Color::srgb(0.25, 0.25, 0.25);
 const PRESSED_BUTTON: Color = Color::srgb(0.35, 0.75, 0.35);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+fn setup(mut commands: Commands) {
     // ui camera
     commands.spawn(Camera2d);
 
     // A full-screen container that centers the button.
-    commands.spawn((
+    commands.spawn_scene(bsn! {
         Node {
             width: percent(100),
             height: percent(100),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-            ..default()
-        },
-        children![(
-            button(&assets),
+        }
+        Children [
+            @button()
             // React to the button being clicked. `Button` fires an `Activate` event on a
             // completed click, so we attach an observer for it right here on the button entity.
             //
             // Try it: this is where you'd run your own logic (start a game, open a menu, etc.).
-            observe(|_activate: On<Activate>| {
+            on(|_activate: On<Activate>| {
                 info!("Button clicked!");
-            }),
-        )],
-    ));
+            })
+        ]
+    });
 }
 
-fn button(asset_server: &AssetServer) -> impl Bundle {
-    (
+fn button() -> impl Scene {
+    bsn! {
         // The headless button widget. It handles pointer/keyboard input and pressed-state
         // tracking for us; we only provide the look below.
-        Button,
+        Button
         // `Hovered` is used by the picking backend to track if the pointer is over the button.
-        Hovered::default(),
+        Hovered
         Node {
             width: px(150),
             height: px(65),
@@ -87,21 +87,19 @@ fn button(asset_server: &AssetServer) -> impl Bundle {
             // vertically center child text
             align_items: AlignItems::Center,
             border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        BorderColor::all(Color::BLACK),
-        BackgroundColor(NORMAL_BUTTON),
-        children![(
-            Text::new("Button"),
+        }
+        BorderColor::all(Color::BLACK)
+        BackgroundColor(NORMAL_BUTTON)
+        Children [
+            Text("Button")
             TextFont {
-                font: asset_server.load("fonts/FiraSans-Bold.ttf").into(),
+                font: FontSourceTemplate::Handle("fonts/FiraSans-Bold.ttf"),
                 font_size: FontSize::Px(33.0),
-                ..default()
-            },
-            TextColor(Color::srgb(0.9, 0.9, 0.9)),
-            TextShadow::default(),
-        )],
-    )
+            }
+            TextColor(Color::srgb(0.9, 0.9, 0.9))
+            TextShadow
+        ]
+    }
 }
 
 /// Restyle the button and update its label to reflect its current state.
