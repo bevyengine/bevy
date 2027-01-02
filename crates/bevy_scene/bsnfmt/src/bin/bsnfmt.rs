@@ -22,25 +22,25 @@ struct Args {
     /// The file to format. If omitted, reads from stdin and prints to stdout.
     files: Vec<PathBuf>,
 
-    /// Write the formatted output back to the file.
-    /// Ignored if reading from stdin.
-    #[arg(short, long)]
-    write: bool,
+    /// Run in 'check' mode.
+    /// Exits with 0 if input is formatted correctly (comments are ignored).
+    /// Exists with 1 and prints a diff if formatting is required.
+    #[arg(long)]
+    check: bool,
 }
 
-fn stdin() {
+fn stdin() -> ! {
     let mut buffer = String::new();
     io::stdin().read_to_string(&mut buffer).unwrap_or_else(|_| {
         eprintln!("Failed to read from stdin");
         std::process::exit(1);
     });
 
-    let Some((_, out)) = format(&buffer) else {
-        // No changes are needed
-        return;
+    if let Some((_, out)) = format(&buffer) {
+        println!("{}", out.trim());
     };
 
-    println!("{}", out.trim());
+    std::process::exit(0);
 }
 
 fn format_files(files: Vec<PathBuf>, check: bool) {
@@ -145,8 +145,8 @@ fn main() {
     let args = Args::parse();
 
     if args.files.is_empty() {
-        return stdin();
+        stdin();
     }
 
-    format_files(args.files, !args.write);
+    format_files(args.files, args.check);
 }
