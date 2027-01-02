@@ -195,6 +195,12 @@ bevy_utils::cfg::parallel! {
     }
 }
 
+impl Scratchable for bumpalo::Bump {
+    fn clear(&mut self) {
+        self.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
