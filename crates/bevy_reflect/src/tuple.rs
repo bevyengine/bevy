@@ -792,8 +792,7 @@ all_tuples!(
 const _: () = {
     macro_rules! impl_get_ownership_tuple {
     ($(#[$meta:meta])* $($name: ident),*) => {
-        $(#[$meta])*
-        $crate::func::args::impl_get_ownership!(($($name,)*); <$($name),*>);
+        $crate::func::args::impl_get_ownership!($(#[$meta])* ($($name,)*); <$($name),*>);
     };
 }
 
@@ -807,8 +806,7 @@ const _: () = {
 
     macro_rules! impl_from_arg_tuple {
     ($(#[$meta:meta])* $($name: ident),*) => {
-        $(#[$meta])*
-        $crate::func::args::impl_from_arg!(($($name,)*); <$($name: Reflect + FromReflect + MaybeTyped + TypePath + GetTypeRegistration),*>);
+        $crate::func::args::impl_from_arg!($(#[$meta])* ($($name,)*); <$($name: Reflect + FromReflect + MaybeTyped + TypePath + GetTypeRegistration),*>);
     };
 }
 
@@ -822,8 +820,7 @@ const _: () = {
 
     macro_rules! impl_into_return_tuple {
     ($(#[$meta:meta])* $($name: ident),+) => {
-        $(#[$meta])*
-        $crate::func::impl_into_return!(($($name,)*); <$($name: Reflect + FromReflect + MaybeTyped + TypePath + GetTypeRegistration),*>);
+        $crate::func::impl_into_return!($(#[$meta])* ($($name,)*); <$($name: Reflect + FromReflect + MaybeTyped + TypePath + GetTypeRegistration),*>);
     };
 }
 
