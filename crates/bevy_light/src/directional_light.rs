@@ -215,9 +215,11 @@ pub fn validate_shadow_map_size(mut shadow_map: ResMut<DirectionalLightShadowMap
 
 /// Updates the frusta for all visible shadow mapped [`DirectionalLight`]s.
 pub fn update_directional_light_frusta(
+    mut previous: Local<Vec<Entity>>,
     mut views: Query<
         (
-            &Cascades,
+            Entity,
+            Ref<Cascades>,
             &DirectionalLight,
             &ViewVisibility,
             &mut CascadesFrusta,
@@ -228,29 +230,44 @@ pub fn update_directional_light_frusta(
         ),
     >,
 ) {
-    for (cascades, directional_light, visibility, mut frusta) in &mut views {
-        frusta.frusta.clear();
-
+    // As in build_directional_light_cascades, a light returning to this query must refresh.
+    let views = views.iter_mut();
+    previous.resize(views.len(), Entity::PLACEHOLDER);
+    for ((id, cascades, directional_light, visibility, mut frusta), last) in
+        views.zip(previous.iter_mut())
+    {
+        let reentered = core::mem::replace(last, id) != id;
         // The frustum is used for culling meshes to the light for shadow mapping
         // so if shadow mapping is disabled for this light, then the frustum is
         // not needed.
         if !directional_light.shadow_maps_enabled || !visibility.get() {
+            if !frusta.frusta.is_empty() {
+                frusta.frusta.clear();
+            }
+            continue;
+        }
+        if !reentered
+            && !cascades.is_changed()
+            && !frusta.is_changed()
+            && frusta.frusta.len() == cascades.cascades.len()
+        {
             continue;
         }
 
-        frusta.frusta = cascades
-            .cascades
-            .iter()
-            .map(|(view, cascades)| {
-                (
-                    *view,
-                    cascades
-                        .iter()
-                        .map(|c| Frustum(ViewFrustum::from_clip_from_world(&c.clip_from_world)))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
+        for (&view, view_cascades) in &cascades.cascades {
+            let view_frusta = frusta.frusta.entry(view).or_default();
+            view_frusta.clear();
+            for cascade in view_cascades {
+                view_frusta.push(Frustum(ViewFrustum::from_clip_from_world(
+                    &cascade.clip_from_world,
+                )));
+            }
+        }
+        if frusta.frusta.len() != cascades.cascades.len() {
+            frusta
+                .frusta
+                .retain(|view, _| cascades.cascades.contains_key(view));
+        }
     }
 }
 
