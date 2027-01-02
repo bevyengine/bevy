@@ -9,6 +9,7 @@ use crate::{
     bitset_storage::BitsetStorage,
     components::{GlobalTransform, Transform},
     helper::TransformHelper,
+    hierarchy::{TransformChildOf, TransformChildren},
 };
 
 use alloc::vec::Vec;
@@ -57,13 +58,16 @@ pub fn sync_simple_transforms(
             (&Transform, &mut GlobalTransform),
             (
                 Or<(Changed<Transform>, Added<GlobalTransform>)>,
-                Without<ChildOf>,
-                Without<Children>,
+                Without<TransformChildOf>,
+                Without<TransformChildren>,
             ),
         >,
-        Query<(Ref<Transform>, &mut GlobalTransform), (Without<ChildOf>, Without<Children>)>,
+        Query<
+            (Ref<Transform>, &mut GlobalTransform),
+            (Without<TransformChildOf>, Without<TransformChildren>),
+        >,
     )>,
-    mut orphaned: RemovedComponents<ChildOf>,
+    mut orphaned: RemovedComponents<TransformChildOf>,
 ) {
     // Update changed entities.
     #[cfg(feature = "multi_threaded")]
@@ -100,9 +104,9 @@ pub fn sync_simple_transforms(
 #[cfg_attr(feature = "bevy_reflect", derive(bevy_reflect::Reflect))]
 pub enum StaticTransformOptimizations {
     /// Enable static scene optimizations.
-    #[default]
     Enabled,
     /// Disable static scene optimizations.
+    #[default]
     Disabled,
 }
 
@@ -148,12 +152,12 @@ impl PropagationSources {
 
 /// Base query filters for all entities in [`propagate_transforms`].
 /// This requires both [`Transform`] and [`GlobalTransform`] because otherwise there's nothing to propagate from or to.
-/// Additionally this requires at least [`ChildOf`] or [`Children`], because otherwise the entity would be handled by
+/// Additionally this requires at least [`TransformChildOf`] or [`TransformChildren`], because otherwise the entity would be handled by
 /// [`sync_simple_transforms`] in a more efficient way.
 type BaseQueryFilter = (
     With<Transform>,
     With<GlobalTransform>,
-    Or<(With<ChildOf>, With<Children>)>,
+    Or<(With<TransformChildOf>, With<TransformChildren>)>,
 );
 
 #[derive(SystemParam)]
@@ -166,9 +170,13 @@ struct NonStaticRootParams<'w, 's> {
             Ref<'static, Transform>,
             &'static mut GlobalTransform,
         ),
-        (BaseQueryFilter, Without<ChildOf>, With<Children>),
+        (
+            BaseQueryFilter,
+            Without<TransformChildOf>,
+            With<TransformChildren>,
+        ),
     >,
-    orphaned: RemovedComponents<'w, 's, ChildOf>,
+    orphaned: RemovedComponents<'w, 's, TransformChildOf>,
     orphaned_entities: Local<'s, Vec<Entity>>,
 }
 
@@ -263,7 +271,13 @@ pub fn propagate_transforms(params: PropagateTransformsParams) {
 type TablesQueryData = (TableId, &'static Table, TableRow);
 
 type ChangedQueryData = (TableId, TableRow, Entity);
-type ChangedQueryFilter = (Or<(Changed<Transform>, Changed<ChildOf>, Added<GlobalTransform>)>,);
+type ChangedQueryFilter = (
+    Or<(
+        Changed<Transform>,
+        Changed<TransformChildOf>,
+        Added<GlobalTransform>,
+    )>,
+);
 type ChangedQuery<'w, 's> = Query<'w, 's, ChangedQueryData, (ChangedQueryFilter, BaseQueryFilter)>;
 
 type TransformsQuery<'w, 's> =
@@ -273,14 +287,14 @@ type TransformQueries<'w, 's> = (ChangedQuery<'w, 's>, TransformsQuery<'w, 's>);
 #[derive(SystemParam)]
 struct MarkDirtySubtreesParams<'w, 's> {
     tables: Query<'w, 's, TablesQueryData, BaseQueryFilter>,
-    parents: Query<'w, 's, &'static ChildOf, BaseQueryFilter>,
-    orphaned: RemovedComponents<'w, 's, ChildOf>,
+    parents: Query<'w, 's, &'static TransformChildOf, BaseQueryFilter>,
+    orphaned: RemovedComponents<'w, 's, TransformChildOf>,
     param_set: ParamSet<'w, 's, TransformQueries<'static, 'static>>,
 }
 
 struct MarkDirtySubtreesTaskRunner<'w, 's, 'p> {
     tables: Query<'w, 's, TablesQueryData, BaseQueryFilter>,
-    parents: Query<'w, 's, &'static ChildOf, BaseQueryFilter>,
+    parents: Query<'w, 's, &'static TransformChildOf, BaseQueryFilter>,
     transforms: TransformsQuery<'w, 's>,
 
     source_markers: &'p SourceMarkers<'s>,
@@ -485,15 +499,15 @@ fn mark_dirty_subtrees(
 
 type ChildTransformsQueryData<'a> = (
     &'a Transform,
-    &'a ChildOf,
+    &'a TransformChildOf,
     TableId,
     TableRow,
-    Option<&'a Children>,
+    Option<&'a TransformChildren>,
 );
 
 #[derive(SystemParam)]
 struct PropagateTransformParams<'w, 's> {
-    parent_query: Query<'w, 's, Option<&'static Children>, BaseQueryFilter>,
+    parent_query: Query<'w, 's, Option<&'static TransformChildren>, BaseQueryFilter>,
     child_query: Query<'w, 's, ChildTransformsQueryData<'static>, BaseQueryFilter>,
     transform_query: Query<'w, 's, Mut<'static, GlobalTransform>, BaseQueryFilter>,
 }
@@ -527,8 +541,8 @@ impl TaskRunner for PropagateTransformTaskRunner<'_, '_, '_> {
         let mut curr = Some((entity, &*parent_transform, changed, children));
 
         while let Some((entity, parent_transform, parent_changed, children)) = curr.take() {
-            // Double check that there are no duplicates in `Children`.
-            // This will be unnecessary once `Children` guarantees uniqueness.
+            // Double check that there are no duplicates in `TransformChildren`.
+            // This will be unnecessary once `TransformChildren` guarantees uniqueness.
             debug_assert_eq!(
                 children
                     .iter()
@@ -537,15 +551,15 @@ impl TaskRunner for PropagateTransformTaskRunner<'_, '_, '_> {
                 children.len()
             );
 
-            for &child in children {
+            for child in children.iter() {
                 let Ok((transform, parent, table_id, table_row, child_children)) =
                     self.params.child_query.get(child)
                 else {
                     continue;
                 };
 
-                // Soundness check: we are iterating over `Children`, but the source of truth of whether
-                // an entity is actually a child if `ChildOf`. We double check this to avoid processing
+                // Soundness check: we are iterating over `TransformChildren`, but the source of truth of whether
+                // an entity is actually a child if `TransformChildOf`. We double check this to avoid processing
                 // the same entity twice if the
                 assert_eq!(entity, parent.get(), "Malformed hierarchy. This probably means that your hierarchy has been improperly maintained, or contains a cycle");
 
@@ -627,7 +641,10 @@ mod test {
     use bevy_math::{vec3, Vec3};
     use bevy_tasks::{ComputeTaskPool, TaskPool};
 
-    use crate::systems::*;
+    use crate::{
+        hierarchy::{update_transform_hierarchy_system, Anchor},
+        systems::*,
+    };
 
     #[test]
     fn correct_parent_removed() {
@@ -638,7 +655,14 @@ mod test {
         let offset_transform = |offset| Transform::from_xyz(offset, offset, offset);
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
         world.insert_resource(StaticTransformOptimizations::default());
 
         let mut command_queue = CommandQueue::default();
@@ -646,8 +670,8 @@ mod test {
         let root = commands.spawn(offset_transform(3.3)).id();
         let parent = commands.spawn(offset_transform(4.4)).id();
         let child = commands.spawn(offset_transform(5.5)).id();
-        commands.entity(parent).insert(ChildOf(root));
-        commands.entity(child).insert(ChildOf(parent));
+        commands.entity(parent).insert(Anchor::from(root));
+        commands.entity(child).insert(Anchor::from(parent));
         command_queue.apply(&mut world);
         schedule.run(&mut world);
 
@@ -660,7 +684,7 @@ mod test {
         // Remove parent of `parent`
         let mut command_queue = CommandQueue::default();
         let mut commands = Commands::new(&mut command_queue, &world);
-        commands.entity(parent).remove::<ChildOf>();
+        commands.entity(parent).remove::<Anchor>();
         command_queue.apply(&mut world);
         schedule.run(&mut world);
 
@@ -673,7 +697,7 @@ mod test {
         // Remove parent of `child`
         let mut command_queue = CommandQueue::default();
         let mut commands = Commands::new(&mut command_queue, &world);
-        commands.entity(child).remove::<ChildOf>();
+        commands.entity(child).remove::<Anchor>();
         command_queue.apply(&mut world);
         schedule.run(&mut world);
 
@@ -690,7 +714,14 @@ mod test {
         let mut world = World::new();
         world.insert_resource(StaticTransformOptimizations::default());
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
 
         let a = world.spawn(Transform::from_xyz(10.0, 0.0, 0.0)).id();
         let b = world.spawn(Transform::from_xyz(100.0, 0.0, 0.0)).id();
@@ -738,7 +769,14 @@ mod test {
         let mut world = World::default();
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
         world.insert_resource(StaticTransformOptimizations::default());
 
         // Root entity
@@ -769,7 +807,14 @@ mod test {
         let mut world = World::default();
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
         world.insert_resource(StaticTransformOptimizations::default());
 
         // Root entity
@@ -802,7 +847,14 @@ mod test {
         let mut world = World::default();
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
         world.insert_resource(StaticTransformOptimizations::default());
 
         // Add parent entities
@@ -822,7 +874,7 @@ mod test {
 
         assert_eq!(
             world
-                .get::<Children>(parent)
+                .get::<TransformChildren>(parent)
                 .unwrap()
                 .iter()
                 .collect::<Vec<_>>(),
@@ -840,7 +892,7 @@ mod test {
 
         assert_eq!(
             world
-                .get::<Children>(parent)
+                .get::<TransformChildren>(parent)
                 .unwrap()
                 .iter()
                 .collect::<Vec<_>>(),
@@ -849,7 +901,7 @@ mod test {
 
         assert_eq!(
             world
-                .get::<Children>(children[1])
+                .get::<TransformChildren>(children[1])
                 .unwrap()
                 .iter()
                 .collect::<Vec<_>>(),
@@ -862,7 +914,7 @@ mod test {
 
         assert_eq!(
             world
-                .get::<Children>(parent)
+                .get::<TransformChildren>(parent)
                 .unwrap()
                 .iter()
                 .collect::<Vec<_>>(),
@@ -877,7 +929,12 @@ mod test {
 
         app.add_systems(
             Update,
-            (propagate_transforms, sync_simple_transforms).chain(),
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
         )
         .insert_resource(StaticTransformOptimizations::default());
 
@@ -901,10 +958,21 @@ mod test {
 
         app.update();
 
-        // check the `Children` structure is spawned
-        assert_eq!(&**app.world().get::<Children>(parent).unwrap(), &[child]);
+        // check the `TransformChildren` structure is spawned
         assert_eq!(
-            &**app.world().get::<Children>(child).unwrap(),
+            &app.world()
+                .get::<TransformChildren>(parent)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            &[child]
+        );
+        assert_eq!(
+            &app.world()
+                .get::<TransformChildren>(child)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
             &[grandchild]
         );
         // Note that at this point, the `GlobalTransform`s will not have updated yet, due to
@@ -921,7 +989,7 @@ mod test {
     #[should_panic]
     fn panic_when_hierarchy_cycle() {
         ComputeTaskPool::get_or_init(TaskPool::default);
-        // We cannot directly edit ChildOf and Children, so we use a temp world to break the
+        // We cannot directly edit TransformChildOf and TransformChildren, so we use a temp world to break the
         // hierarchy's invariants.
         let mut temp = World::new();
         let mut app = App::new();
@@ -959,15 +1027,19 @@ mod test {
 
         let mut grandchild_entity = temp.entity_mut(grandchild);
 
-        // SAFETY: ChildOf is not mutable but this is for a test to produce a scenario that
+        // SAFETY: TransformChildOf is not mutable but this is for a test to produce a scenario that
         // cannot happen
-        let mut a = unsafe { child_entity.get_mut_assume_mutable::<ChildOf>().unwrap() };
+        let mut a = unsafe {
+            child_entity
+                .get_mut_assume_mutable::<TransformChildOf>()
+                .unwrap()
+        };
 
-        // SAFETY: ChildOf is not mutable but this is for a test to produce a scenario that
+        // SAFETY: TransformChildOf is not mutable but this is for a test to produce a scenario that
         // cannot happen
         let mut b = unsafe {
             grandchild_entity
-                .get_mut_assume_mutable::<ChildOf>()
+                .get_mut_assume_mutable::<TransformChildOf>()
                 .unwrap()
         };
 
@@ -983,7 +1055,14 @@ mod test {
 
         // Create transform propagation schedule
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
         world.insert_resource(StaticTransformOptimizations::default());
 
         // Spawn a `Transform` entity with a local translation of `Vec3::ONE`
@@ -1009,7 +1088,7 @@ mod test {
             .abs_diff_eq(2. * translation, 0.1));
 
         // Reparent child
-        world.entity_mut(child).remove::<ChildOf>();
+        world.entity_mut(child).remove::<Anchor>();
         world.entity_mut(parent).add_child(child);
 
         // Run schedule to propagate transforms
@@ -1038,7 +1117,14 @@ mod test {
         let mut world = World::default();
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
         world.insert_resource(StaticTransformOptimizations::default());
 
         let roots: Vec<Entity> = (0..ROOT_COUNT)
@@ -1053,7 +1139,7 @@ mod test {
                 for slot in 0..CHILDREN_PER_ROOT {
                     world.spawn((
                         Transform::from_xyz(0.0, 1.0 + slot as f32, 0.0),
-                        ChildOf(root),
+                        Anchor::from(root),
                     ));
                 }
             }
@@ -1065,7 +1151,7 @@ mod test {
         // entity indices.
         let stale: Vec<Entity> = roots
             .iter()
-            .flat_map(|&root| world.get::<Children>(root).unwrap().iter())
+            .flat_map(|&root| world.get::<TransformChildren>(root).unwrap().iter())
             .collect();
         for child in stale {
             world.despawn(child);
@@ -1073,9 +1159,9 @@ mod test {
         spawn_children(&mut world);
         schedule.run(&mut world);
 
-        let mut children = world.query::<(&Transform, &GlobalTransform, &ChildOf)>();
+        let mut children = world.query::<(&Transform, &GlobalTransform, &TransformChildOf)>();
         for (transform, global_transform, child_of) in children.iter(&world) {
-            let root_transform = world.get::<Transform>(child_of.parent()).unwrap();
+            let root_transform = world.get::<Transform>(child_of.get()).unwrap();
             assert_eq!(
                 global_transform,
                 &(GlobalTransform::from(*root_transform) * *transform),

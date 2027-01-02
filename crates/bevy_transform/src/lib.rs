@@ -35,6 +35,10 @@ pub mod helper;
 #[cfg(feature = "bevy-support")]
 pub mod systems;
 
+/// Components and systems responsible for transform hierarchy
+#[cfg(feature = "bevy-support")]
+pub mod hierarchy;
+
 /// The transform prelude.
 ///
 /// This includes the most common types in this crate, re-exported for your convenience.
@@ -48,6 +52,7 @@ pub mod prelude {
     pub use crate::{
         commands::BuildChildrenTransformExt,
         helper::TransformHelper,
+        hierarchy::Anchor,
         plugins::{TransformPlugin, TransformSystems},
         systems::StaticTransformOptimizations,
         traits::TransformPoint,
@@ -56,5 +61,5 @@ pub mod prelude {
 
 #[cfg(feature = "bevy-support")]
 pub use prelude::{
-    StaticTransformOptimizations, TransformPlugin, TransformPoint, TransformSystems,
+    Anchor, StaticTransformOptimizations, TransformPlugin, TransformPoint, TransformSystems,
 };
