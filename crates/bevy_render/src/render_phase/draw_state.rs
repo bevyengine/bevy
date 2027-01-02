@@ -132,6 +132,9 @@ impl DrawState {
 pub struct TrackedRenderPass<'a> {
     pass: RenderPass<'a>,
     state: DrawState,
+    /// The indices of the timestamp queries that the pass writes when it begins and when it
+    /// ends, until a diagnostics pass span takes them.
+    timestamp_writes: Option<(u32, u32)>,
 }
 
 impl<'a> TrackedRenderPass<'a> {
@@ -147,7 +150,15 @@ impl<'a> TrackedRenderPass<'a> {
                 ..default()
             },
             pass,
+            timestamp_writes: None,
         }
+    }
+
+    /// Sets the indices of the timestamp queries that the pass writes when it begins and when
+    /// it ends. The first diagnostics pass span begun on the pass uses them.
+    pub(crate) fn with_timestamp_writes(mut self, timestamp_writes: Option<(u32, u32)>) -> Self {
+        self.timestamp_writes = timestamp_writes;
+        self
     }
 
     /// Returns the wgpu [`RenderPass`].
@@ -775,4 +786,8 @@ impl WritePipelineStatistics for TrackedRenderPass<'_> {
 
 impl Pass for TrackedRenderPass<'_> {
     const KIND: PassKind = PassKind::Render;
+
+    fn take_timestamp_writes(&mut self) -> Option<(u32, u32)> {
+        self.timestamp_writes.take()
+    }
 }

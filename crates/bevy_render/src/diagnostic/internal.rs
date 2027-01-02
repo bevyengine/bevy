@@ -21,7 +21,7 @@ use crate::renderer::{wgpu_wrapper, RenderAdapterInfo, RenderDevice, RenderQueue
 use super::RecordDiagnostics;
 
 // buffer offset must be divisible by 256, so this constant must be divisible by 32 (=256/8)
-const MAX_TIMESTAMP_QUERIES: u32 = 256;
+const MAX_TIMESTAMP_QUERIES: u32 = 1024;
 const MAX_PIPELINE_STATISTICS: u32 = 128;
 
 const TIMESTAMP_SIZE: u64 = 8;
@@ -82,6 +82,14 @@ impl DiagnosticsRecorder {
 
     fn current_frame_lock(&self) -> impl DerefMut<Target = FrameData> + '_ {
         self.0.current_frame.lock().expect("lock poisoned")
+    }
+
+    /// Reserves the timestamp queries that a pass writes when it begins and when it ends.
+    ///
+    /// The first pass span begun on that pass uses them instead of timestamps written inside
+    /// the pass, so that it covers the load, store and resolve operations of the pass too.
+    pub(crate) fn pass_timestamp_writes(&self) -> Option<PassTimestampWrites> {
+        self.current_frame_lock().pass_timestamp_writes()
     }
 
     /// Begins recording diagnostics for a new frame.
@@ -201,6 +209,13 @@ impl RecordDiagnostics for DiagnosticsRecorder {
     fn end_pass_span<P: Pass>(&self, pass: &mut P) {
         self.current_frame_lock().end_pass(pass);
     }
+}
+
+/// The timestamp queries that a pass writes when it begins and when it ends.
+pub(crate) struct PassTimestampWrites {
+    pub(crate) query_set: QuerySet,
+    /// The index of the query written when the pass begins, and of the one written when it ends.
+    pub(crate) indices: (u32, u32),
 }
 
 struct SpanRecord {
@@ -346,6 +361,25 @@ impl FrameData {
         Some(index)
     }
 
+    fn pass_timestamp_writes(&mut self) -> Option<PassTimestampWrites> {
+        // Only where a pass span can also write timestamps inside the pass, see `write_timestamp`.
+        if !self.supports_timestamps_inside_encoders || !self.supports_timestamps_inside_passes {
+            return None;
+        }
+
+        if self.num_timestamps + 2 > MAX_TIMESTAMP_QUERIES {
+            return None;
+        }
+
+        let query_set = self.timestamps_query_set.clone()?;
+        let index = self.num_timestamps;
+        self.num_timestamps += 2;
+        Some(PassTimestampWrites {
+            query_set,
+            indices: (index, index + 1),
+        })
+    }
+
     fn write_pipeline_statistics(
         &mut self,
         encoder: &mut impl WritePipelineStatistics,
@@ -461,25 +495,36 @@ impl FrameData {
     fn begin_pass<P: Pass>(&mut self, pass: &mut P, name: Cow<'static, str>) {
         let begin_instant = Instant::now();
 
-        let begin_timestamp_index = self.write_timestamp(pass, true);
+        // The timestamps that the pass writes itself cover all of it. A timestamp written
+        // inside the pass leaves out its load, store and resolve operations.
+        let (begin_timestamp_index, end_timestamp_index) = match pass.take_timestamp_writes() {
+            Some((begin, end)) => (Some(begin), Some(end)),
+            None => (self.write_timestamp(pass, true), None),
+        };
         let pipeline_statistics_index = self.write_pipeline_statistics(pass);
 
         let span = self.open_span(Some(P::KIND), name);
         span.begin_instant = Some(begin_instant);
         span.begin_timestamp_index = begin_timestamp_index;
+        span.end_timestamp_index = end_timestamp_index;
         span.pipeline_statistics_index = pipeline_statistics_index;
     }
 
     fn end_pass(&mut self, pass: &mut impl Pass) {
-        let end_timestamp_index = self.write_timestamp(pass, true);
-
         let span = self.close_span();
-        span.end_timestamp_index = end_timestamp_index;
+        let has_pipeline_statistics = span.pipeline_statistics_index.is_some();
 
-        if span.pipeline_statistics_index.is_some() {
+        // The span already has its end if it uses the timestamps of the pass.
+        let end_timestamp_index = span
+            .end_timestamp_index
+            .or_else(|| self.write_timestamp(pass, true));
+
+        if has_pipeline_statistics {
             pass.end_pipeline_statistics_query();
         }
 
+        let span = self.closed_spans.last_mut().unwrap();
+        span.end_timestamp_index = end_timestamp_index;
         span.end_instant = Some(Instant::now());
     }
 
@@ -805,6 +850,12 @@ impl WritePipelineStatistics for ComputePass<'_> {
 
 pub trait Pass: WritePipelineStatistics + WriteTimestamp {
     const KIND: PassKind;
+
+    /// Takes the indices of the timestamp queries that the pass writes when it begins and
+    /// when it ends, if any were reserved for it.
+    fn take_timestamp_writes(&mut self) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 impl Pass for RenderPass<'_> {
