@@ -260,7 +260,8 @@ pub struct FieldEntry {
     /// The value of the field.
     pub value: FieldValue,
     /// The range a number input is limited to: that of an integer type narrower than the input,
-    /// narrowed to the [`ValueRange`](bevy_annotations::ValueRange) annotation of the field.
+    /// narrowed to the [`ValueRange`](bevy_annotations::ValueRange) annotation that applies to the
+    /// field.
     pub limit: Option<NumericRange>,
     /// The annotations of the field.
     pub annotations: FieldAnnotations,

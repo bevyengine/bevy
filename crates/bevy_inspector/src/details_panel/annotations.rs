@@ -71,8 +71,9 @@ impl FieldAnnotations {
         }
     }
 
-    /// The annotations that also constrain the items of a list, array, map or set, and the
-    /// payload of an `Option`: the range, step, precision and unit.
+    /// The annotations that also constrain the items of a list, array, map or set, the payload of
+    /// an `Option`, and the fields of a value whose fields all hold the same type of number: the
+    /// range, step, precision and unit.
     pub(super) fn value_constraints(&self) -> Self {
         Self {
             range: self.range.clone(),
