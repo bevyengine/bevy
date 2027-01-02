@@ -30,9 +30,9 @@ impl<'ast, 'a> Visit<'ast> for BsnVisitor<'a> {
 
         let base_indent: usize = line_indent;
         let formatted_res = if is_bsn {
-            format_tokens::<BsnRoot>(mac.tokens.clone(), base_indent, 0)
+            format_tokens::<BsnRoot>(mac.tokens.clone(), base_indent, 1)
         } else {
-            format_tokens::<BsnListRoot>(mac.tokens.clone(), base_indent, 0)
+            format_tokens::<BsnListRoot>(mac.tokens.clone(), base_indent, 1)
         };
 
         let formatted = match formatted_res {
