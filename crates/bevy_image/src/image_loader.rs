@@ -1,9 +1,10 @@
 use crate::{
     image::{Image, ImageFormat, ImageType, TextureError},
-    TextureReinterpretationError,
+    TextureAtlasLayout, TextureReinterpretationError,
 };
 use bevy_asset::{io::Reader, AssetLoader, LoadContext, RenderAssetUsages};
 use bevy_ecs::error::ErrorChain;
+use bevy_math::UVec2;
 use bevy_reflect::TypePath;
 use derive_more::derive::From;
 use thiserror::Error;
@@ -128,6 +129,30 @@ pub enum ImageArrayLayout {
         tile_width_pixels: u32,
         /// The height of a single tile in pixels.
         tile_height_pixels: u32,
+    },
+    /// Interpret the image as a grid of images with gaps and an offset, as in
+    /// [`TextureAtlasLayout::from_grid`].
+    PaddedGrid {
+        /// The width of a single tile in pixels.
+        tile_width_pixels: u32,
+        /// The height of a single tile in pixels.
+        tile_height_pixels: u32,
+        /// The number of columns in the grid.
+        columns: u32,
+        /// The number of rows in the grid.
+        rows: u32,
+        /// The horizontal gap between tiles in pixels.
+        #[serde(default)]
+        gap_x_pixels: u32,
+        /// The vertical gap between tiles in pixels.
+        #[serde(default)]
+        gap_y_pixels: u32,
+        /// The distance from the left edge to the first column in pixels.
+        #[serde(default)]
+        offset_x_pixels: u32,
+        /// The distance from the top edge to the first row in pixels.
+        #[serde(default)]
+        offset_y_pixels: u32,
     },
 }
 
@@ -281,6 +306,22 @@ impl AssetLoader for ImageLoader {
                     image.height() / tile_height_pixels,
                     image.width() / tile_width_pixels,
                 )?,
+                ImageArrayLayout::PaddedGrid {
+                    tile_width_pixels,
+                    tile_height_pixels,
+                    columns,
+                    rows,
+                    gap_x_pixels,
+                    gap_y_pixels,
+                    offset_x_pixels,
+                    offset_y_pixels,
+                } => image.create_array_from_atlas(&TextureAtlasLayout::from_grid(
+                    UVec2::new(tile_width_pixels, tile_height_pixels),
+                    columns,
+                    rows,
+                    Some(UVec2::new(gap_x_pixels, gap_y_pixels)),
+                    Some(UVec2::new(offset_x_pixels, offset_y_pixels)),
+                ))?,
             };
             return Ok(image);
         }
