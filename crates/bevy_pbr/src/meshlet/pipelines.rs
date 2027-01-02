@@ -76,6 +76,9 @@ pub fn init_meshlet_pipelines(
     let downsample_depth_shadow_view_layout = resource_manager
         .downsample_depth_shadow_view_bind_group_layout
         .clone();
+    let downsample_depth_second_layout = resource_manager
+        .downsample_depth_second_bind_group_layout
+        .clone();
     let visibility_buffer_raster_layout = resource_manager
         .visibility_buffer_raster_bind_group_layout
         .clone();
@@ -225,13 +228,10 @@ pub fn init_meshlet_pipelines(
 
         downsample_depth_second: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_downsample_depth_second_pipeline".into()),
-            layout: vec![downsample_depth_layout.clone()],
+            layout: vec![downsample_depth_second_layout.clone()],
             immediate_size: DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE,
             shader: downsample_depth_shader.clone(),
-            shader_defs: vec![
-                "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
-                "MESHLET".into(),
-            ],
+            shader_defs: vec!["SECOND_PHASE".into()],
             entry_point: Some("downsample_depth_second".into()),
             ..default()
         }),
@@ -239,7 +239,7 @@ pub fn init_meshlet_pipelines(
         downsample_depth_first_shadow_view: pipeline_cache.queue_compute_pipeline(
             ComputePipelineDescriptor {
                 label: Some("meshlet_downsample_depth_first_pipeline".into()),
-                layout: vec![downsample_depth_shadow_view_layout.clone()],
+                layout: vec![downsample_depth_shadow_view_layout],
                 immediate_size: DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE,
                 shader: downsample_depth_shader.clone(),
                 shader_defs: vec!["MESHLET".into()],
@@ -251,10 +251,10 @@ pub fn init_meshlet_pipelines(
         downsample_depth_second_shadow_view: pipeline_cache.queue_compute_pipeline(
             ComputePipelineDescriptor {
                 label: Some("meshlet_downsample_depth_second_pipeline".into()),
-                layout: vec![downsample_depth_shadow_view_layout],
+                layout: vec![downsample_depth_second_layout],
                 immediate_size: DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE,
                 shader: downsample_depth_shader,
-                shader_defs: vec!["MESHLET".into()],
+                shader_defs: vec!["SECOND_PHASE".into()],
                 entry_point: Some("downsample_depth_second".into()),
                 zero_initialize_workgroup_memory: false,
                 constants: vec![],
