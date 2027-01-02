@@ -225,8 +225,8 @@ pbr_input.material.uv_transform = uv_transform;
 @else
         let alpha_cutoff = pbr_bindings::material.alpha_cutoff;
 
-        pbr_input.material.base_color.a = (pbr_input.material.base_color.a - alpha_cutoff) /
-                max(fwidth(pbr_input.material.base_color.a), 0.0001) + 0.5;
+        pbr_input.material.base_color.a = saturate((pbr_input.material.base_color.a - alpha_cutoff) /
+                max(fwidth(pbr_input.material.base_color.a), 0.0001) + 0.5);
     }
 }
 
