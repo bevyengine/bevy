@@ -13,7 +13,7 @@ use bevy_ecs::{
     lifecycle::RemovedComponents,
     query::{Added, Changed, Has, Or, With, Without},
     resource::Resource,
-    system::{Local, ParamSet, Query, Res, ResMut},
+    system::{Local, ParamSet, Query, Res, ResMut, Scratch},
     world::Ref,
 };
 
@@ -357,11 +357,10 @@ pub fn ui_layout_system(
     ),
     (mut child_stack, mut fixed_node_changes, mut ghost_stack): (
         Local<Vec<taffy::NodeId>>,
-        Local<EntityHashSet>,
+        Scratch<EntityHashSet>,
         Local<Vec<Entity>>,
     ),
 ) {
-    fixed_node_changes.clear();
     fixed_node_changes.extend(
         added_fixed_node_query
             .iter()

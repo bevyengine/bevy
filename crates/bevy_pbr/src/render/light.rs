@@ -13,7 +13,7 @@ use bevy_color::ColorToComponents;
 use bevy_core_pipeline::schedule::RootNonCameraView;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::schedule::ScheduleLabel;
-use bevy_ecs::system::SystemChangeTick;
+use bevy_ecs::system::{Scratch, SystemChangeTick};
 use bevy_ecs::{
     entity::{EntityHashMap, EntityHashSet},
     prelude::*,
@@ -428,7 +428,7 @@ pub fn extract_lights(
         &mut RenderExtractedShadowMapVisibleEntities,
         &mut RenderShadowMapVisibleEntities,
     )>,
-    mut all_lights_found: Local<EntityHashSet>,
+    mut all_lights_found: Scratch<EntityHashSet>,
     mut rect_light_missing_luts_warning_emitted: Local<bool>,
     system_change_tick: SystemChangeTick,
 ) {
@@ -451,8 +451,6 @@ pub fn extract_lights(
     // NOTE: When using various PCF kernel sizes, this will need to be adjusted, according to:
     // https://catlikecoding.com/unity/tutorials/custom-srp/point-and-spot-shadows/
     let point_light_texel_size = 2.0 / point_light_shadow_map.size as f32;
-
-    all_lights_found.clear();
 
     for (
         main_entity,
@@ -1066,7 +1064,7 @@ pub fn prepare_lights(
         Local<bool>,
         Local<bool>,
         Local<bool>,
-        Local<HashSet<RetainedViewEntity>>,
+        Scratch<HashSet<RetainedViewEntity>>,
     ),
     (
         mut point_lights,
@@ -1461,8 +1459,6 @@ pub fn prepare_lights(
     global_clusterable_object_meta
         .gpu_clustered_lights
         .write_buffer(&render_device, &render_queue);
-
-    live_shadow_mapping_lights.clear();
 
     let mut point_light_depth_attachments = HashMap::<u32, DepthStencilViewAttachment>::default();
     let mut directional_light_depth_attachments =
@@ -2444,12 +2440,9 @@ pub(crate) struct SpecializeShadowsSystemParam<'w, 's> {
 pub(crate) fn specialize_shadows(
     world: &mut World,
     state: &mut SystemState<SpecializeShadowsSystemParam>,
-    mut work_items: Local<Vec<ShadowSpecializationWorkItem>>,
-    mut all_shadow_views: Local<HashSet<RetainedViewEntity, FixedHasher>>,
+    mut work_items: Scratch<Vec<ShadowSpecializationWorkItem>>,
+    mut all_shadow_views: Scratch<HashSet<RetainedViewEntity, FixedHasher>>,
 ) {
-    work_items.clear();
-    all_shadow_views.clear();
-
     {
         let SpecializeShadowsSystemParam {
             render_meshes,

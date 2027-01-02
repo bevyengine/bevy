@@ -19,11 +19,11 @@ use bevy_core_pipeline::{
 use bevy_derive::{Deref, DerefMut};
 use bevy_diagnostic::FrameCount;
 use bevy_ecs::entity::EntityHash;
+use bevy_ecs::system::Scratch;
 use bevy_ecs::{
     entity::EntityHashSet,
     prelude::*,
     query::{QueryData, ROQueryItem},
-    relationship::RelationshipSourceCollection,
     system::{lifetimeless::*, SystemParamItem},
 };
 use bevy_image::TextureFormatPixelInfo;
@@ -396,10 +396,8 @@ pub fn check_views_need_specialization(
             Has<ContactShadows>,
         ),
     )>,
-    mut seen_views: Local<HashSet<RetainedViewEntity>>,
+    mut seen_views: Scratch<HashSet<RetainedViewEntity>>,
 ) {
-    seen_views.clear();
-
     for (
         view,
         camera,
@@ -2021,12 +2019,10 @@ pub fn extract_meshes_for_gpu_building(
     mut removed_meshes_query: Extract<RemovedComponents<Mesh3d>>,
     gpu_culling_query: Extract<Query<(), (With<Camera>, Without<NoIndirectDrawing>)>>,
     meshes_to_reextract_next_frame: ResMut<MeshesToReextractNextFrame>,
-    mut reextract_entities: Local<EntityHashSet>,
-    mut potential_reextraction_set: Local<IndexSet<Entity, EntityHash>>,
-    mut potential_reextraction_bitfield: Local<Vec<AtomicU64>>,
+    mut reextract_entities: Scratch<EntityHashSet>,
+    mut potential_reextraction_set: Scratch<IndexSet<Entity, EntityHash>>,
+    mut potential_reextraction_bitfield: Scratch<Vec<AtomicU64>>,
 ) {
-    reextract_entities.clear();
-
     // Initialize the queues.
     let any_gpu_culling = !gpu_culling_query.is_empty();
     for render_mesh_instance_queue in render_mesh_instance_queues.iter_mut() {
@@ -2039,7 +2035,6 @@ pub fn extract_meshes_for_gpu_building(
     // because the material hadn't yet been loaded. We reextract such materials
     // on subsequent frames so that `collect_meshes_for_gpu_building` will check
     // to see if their materials have been prepared.
-    potential_reextraction_set.clear();
     potential_reextraction_set.extend(
         meshes_to_reextract_next_frame
             .iter()
@@ -2065,7 +2060,6 @@ pub fn extract_meshes_for_gpu_building(
     // have to query it multiple times. So we instead represent the potential
     // reextraction set as a bitfield and set the bit corresponding to an entity
     // as we encounter that entity below.
-    potential_reextraction_bitfield.clear();
     potential_reextraction_bitfield.extend(
         iter::repeat_with(|| AtomicU64::new(0)).take(potential_reextraction_set.len().div_ceil(64)),
     );

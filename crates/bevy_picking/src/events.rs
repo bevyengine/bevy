@@ -45,7 +45,7 @@ use bevy_ecs::{
     entity::{EntityHashMap, EntityHashSet},
     prelude::*,
     query::QueryData,
-    system::SystemParam,
+    system::{Scratch, SystemParam},
     traversal::Traversal,
 };
 use bevy_input::{
@@ -845,8 +845,8 @@ pub fn pointer_events(
     picking_settings: Res<PickingSettings>,
     mut pointer_state: ResMut<PointerState>,
     mut hovered_entity_ancestors: Local<HoveredEntityAncestors>,
-    mut sent_leave: Local<HashSet<(PointerId, Entity)>>,
-    mut sent_enter: Local<HashSet<(PointerId, Entity)>>,
+    mut sent_leave: Scratch<HashSet<(PointerId, Entity)>>,
+    mut sent_enter: Scratch<HashSet<(PointerId, Entity)>>,
     mut last_known_locations: Local<HashMap<PointerId, Location>>,
     // Output
     mut commands: Commands,
@@ -871,8 +871,6 @@ pub fn pointer_events(
             .or_else(|| last_known_locations.get(&pointer_id).cloned())
     };
     hovered_entity_ancestors.rebuild(&hover_map, &pointer_state, &ancestors_query);
-    sent_leave.clear();
-    sent_enter.clear();
 
     // If the entity was hovered by a specific pointer last frame...
     for (pointer_id, hovered_entity, hit) in previous_hover_map

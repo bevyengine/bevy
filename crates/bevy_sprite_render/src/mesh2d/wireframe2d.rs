@@ -14,7 +14,7 @@ use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     change_detection::Tick,
     prelude::*,
-    system::{lifetimeless::SRes, SystemChangeTick, SystemParamItem},
+    system::{lifetimeless::SRes, Scratch, SystemChangeTick, SystemParamItem},
 };
 use bevy_mesh::{Mesh2d, MeshVertexBufferLayoutRef};
 use bevy_platform::{
@@ -656,9 +656,8 @@ fn get_wireframe_material(
 fn extract_wireframe_2d_camera(
     mut wireframe_2d_phases: ResMut<ViewBinnedRenderPhases<Wireframe2dPhaseItem>>,
     cameras: Extract<Query<(Entity, &Camera), With<Camera2d>>>,
-    mut live_entities: Local<HashSet<RetainedViewEntity>>,
+    mut live_entities: Scratch<HashSet<RetainedViewEntity>>,
 ) {
-    live_entities.clear();
     for (main_entity, camera) in &cameras {
         if !camera.is_active {
             continue;

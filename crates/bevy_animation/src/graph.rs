@@ -16,7 +16,7 @@ use bevy_ecs::{
     message::MessageReader,
     reflect::ReflectComponent,
     resource::Resource,
-    system::{Local, Res, ResMut},
+    system::{Res, ResMut, Scratch},
     template::FromTemplate,
 };
 use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
@@ -921,7 +921,7 @@ pub(crate) fn thread_blend_graphs(
     animation_clips: Res<Assets<AnimationClip>>,
     mut blend_graph_asset_events: MessageReader<AssetEvent<BlendGraph>>,
     mut animation_clip_asset_events: MessageReader<AssetEvent<AnimationClip>>,
-    mut animation_target_graphs_rebuilt_this_frame: Local<HashSet<AssetId<BlendGraph>>>,
+    mut animation_target_graphs_rebuilt_this_frame: Scratch<HashSet<AssetId<BlendGraph>>>,
 ) {
     // Early out here to avoid running `threaded_blend_graphs.into_inner()`
     // and marking `ThreadedBlendGraphs` as changed if there are obviously
@@ -931,8 +931,6 @@ pub(crate) fn thread_blend_graphs(
     }
 
     let threaded_blend_graphs = threaded_blend_graphs.into_inner();
-
-    animation_target_graphs_rebuilt_this_frame.clear();
 
     for blend_graph_asset_event in blend_graph_asset_events.read() {
         match *blend_graph_asset_event {

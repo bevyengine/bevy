@@ -12,7 +12,7 @@ use bevy_ecs::{
     prelude::Entity,
     query::{QueryFilter, QueryItem, ReadOnlyQueryData},
     resource::Resource,
-    system::{Commands, If, Local, Query, ResMut},
+    system::{Commands, If, Query, ResMut, Scratch},
 };
 use bevy_log::warn;
 use bevy_mesh::MeshTag;
@@ -133,15 +133,13 @@ fn update_components<C>(
     mut component_array: If<ResMut<GpuComponentArray<C>>>,
     mut shader_buffers: ResMut<Assets<ShaderBuffer>>,
     mut removed_components: RemovedComponents<C>,
-    mut processed_entities: Local<EntityHashSet>,
+    mut processed_entities: Scratch<EntityHashSet>,
 ) where
     C: GpuComponentArrayBuffer,
 {
     let Some(mut buffer) = shader_buffers.get_mut(&mut component_array.buffer) else {
         return;
     };
-
-    processed_entities.clear();
 
     for (entity, maybe_tag, item) in &query {
         match C::extract_component(item) {

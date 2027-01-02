@@ -47,7 +47,7 @@ use bevy_core_pipeline::schedule::{Core2d, Core2dSystems, Core3d, Core3dSystems}
 use bevy_core_pipeline::upscaling::upscaling;
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::IntoScheduleConfigs;
-use bevy_ecs::system::SystemParam;
+use bevy_ecs::system::{Scratch, SystemParam};
 use bevy_image::{prelude::*, TRANSPARENT_IMAGE_HANDLE};
 use bevy_math::{proj, Affine2, FloatOrd, Rect, UVec4, Vec2};
 use bevy_render::{
@@ -666,9 +666,8 @@ pub fn extract_ui_camera_view(
     mut live_entities: Local<HashSet<RetainedViewEntity>>,
     mut cached_ui_view_data: Local<MainEntityHashMap<CachedUiViewData>>,
     mut removed_cameras_query: Extract<RemovedComponents<Camera>>,
-    mut cameras_updated_this_frame: Local<MainEntityHashSet>,
+    mut cameras_updated_this_frame: Scratch<MainEntityHashSet>,
 ) {
-    cameras_updated_this_frame.clear();
     for (main_entity, render_entity, camera, ui_anti_alias, shadow_samples) in &query {
         let main_entity = MainEntity::from(main_entity);
         let retained_view_entity = RetainedViewEntity::new(main_entity, None, UI_CAMERA_SUBVIEW);
@@ -1308,7 +1307,12 @@ fn prepare_uinodes(
     mut phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
     events: Res<SpriteAssetEvents>,
     mut arena: ResMut<UiVertexArena>,
-    mut locals: Local<(ItemScratch, MainEntityHashSet, HashSet<AssetId<Image>>)>,
+    (mut scratch, mut dirty, mut changed_images): (
+        // TODO: Consider using Scratch.
+        Local<ItemScratch>,
+        Scratch<MainEntityHashSet>,
+        Scratch<HashSet<AssetId<Image>>>,
+    ),
     #[cfg(feature = "bevy_ui_debug")] extracted_ui_debug_overlay: Res<
         debug_overlay::ExtractedUiDebugOverlay,
     >,
@@ -1329,9 +1333,8 @@ fn prepare_uinodes(
     let draw_ui = draw_functions.read().id::<DrawUi>();
     let ui_meta = &mut *ui_meta;
     let arena = &mut *arena;
-    let (scratch, dirty, changed_images) = &mut *locals;
+    let scratch = &mut *scratch;
 
-    changed_images.clear();
     // If an image has changed, the GpuImage has (probably) changed
     for event in &events.images {
         match event {
@@ -1353,7 +1356,6 @@ fn prepare_uinodes(
         ui_meta.vertices.clear();
     }
 
-    dirty.clear();
     if full_rebuild {
         dirty.extend(extracted_styles.uinodes.keys().copied());
         dirty.extend(extracted_glyph_layouts.uinodes.keys().copied());

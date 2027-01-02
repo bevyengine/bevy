@@ -7,7 +7,7 @@ use bevy_ecs::{
     lifecycle::RemovedComponents,
     message::MessageWriter,
     prelude::{Changed, Commands, Component},
-    system::{Local, NonSendMarker, Query, SystemParamItem},
+    system::{NonSendMarker, Query, Scratch, SystemParamItem},
 };
 use bevy_input::keyboard::{Key, KeyCode, KeyboardFocusLost, KeyboardInput};
 use bevy_time::{Real, Time};
@@ -256,12 +256,10 @@ pub(crate) fn despawn_windows(
     window_entities: Query<Entity, With<Window>>,
     mut closing_event_writer: MessageWriter<WindowClosing>,
     mut closed_event_writer: MessageWriter<WindowClosed>,
-    mut windows_to_drop: Local<Vec<WindowWrapper<winit::window::Window>>>,
+    mut windows_to_drop: Scratch<Vec<WindowWrapper<winit::window::Window>>>,
     mut exit_event_reader: MessageReader<AppExit>,
     _non_send_marker: NonSendMarker,
 ) {
-    // Drop all the windows that are waiting to be closed
-    windows_to_drop.clear();
     for window in closing.iter() {
         closing_event_writer.write(WindowClosing { window });
     }

@@ -20,7 +20,7 @@ use bevy_ecs::{
     prelude::*,
     system::{
         lifetimeless::{Read, SRes},
-        SystemParam, SystemParamItem, SystemState,
+        Scratch, SystemParam, SystemParamItem, SystemState,
     },
 };
 use bevy_material::{
@@ -1015,14 +1015,10 @@ pub(crate) struct SpecializePrepassSystemParam<'w, 's> {
 pub(crate) fn specialize_prepass_material_meshes(
     world: &mut World,
     state: &mut SystemState<SpecializePrepassSystemParam>,
-    mut work_items: Local<Vec<PrepassSpecializationWorkItem>>,
-    mut removals: Local<Vec<(RetainedViewEntity, MainEntity)>>,
-    mut all_views: Local<HashSet<RetainedViewEntity, FixedHasher>>,
+    mut work_items: Scratch<Vec<PrepassSpecializationWorkItem>>,
+    mut removals: Scratch<Vec<(RetainedViewEntity, MainEntity)>>,
+    mut all_views: Scratch<HashSet<RetainedViewEntity, FixedHasher>>,
 ) {
-    work_items.clear();
-    removals.clear();
-    all_views.clear();
-
     let this_run;
 
     {
