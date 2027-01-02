@@ -87,34 +87,33 @@ impl<'a> ParseStream<'a> {
         P::peek(self)
     }
 
-    /// Returns true if the parse stream is empty (no more tokens).
+    /// Returns true if the parse stream is empty (no more tokens). Input that cannot be lexed is not empty.
     pub fn is_empty(&mut self) -> bool {
-        self.peek_token().is_none()
+        self.peek_result().is_none()
     }
 
     /// Returns true if the parse stream is empty or [`Token::RBracket`], [`Token::RParen`], or [`Token::RBrace`]
     /// are present.
     pub fn is_empty_or_closing_delimiter(&mut self) -> bool {
-        if let Some(token) = self.peek_token() {
-            matches!(token.token, Token::RBracket | Token::RParen | Token::RBrace)
-        } else {
-            true
+        match self.peek_result() {
+            Some(Ok(token)) => {
+                matches!(token.token, Token::RBracket | Token::RParen | Token::RBrace)
+            }
+            Some(Err(_)) => false,
+            None => true,
         }
     }
 
     /// Peeks the next token. Returns [`Some`] if the token is present. Otherwise returns [`None`].
     pub fn peek_token(&mut self) -> Option<&SpannedToken<'a>> {
-        if !self.peek_buffer.is_empty() {
-            self.peek_buffer.front().unwrap().as_ref().ok()
-        } else {
-            match self.span.next() {
-                Some(result) => {
-                    self.peek_buffer.push_back(result);
-                    self.peek_buffer.back().unwrap().as_ref().ok()
-                }
-                None => None,
-            }
+        self.peek_result()?.as_ref().ok()
+    }
+
+    fn peek_result(&mut self) -> Option<&Result<SpannedToken<'a>, LexError>> {
+        if self.peek_buffer.is_empty() {
+            self.peek_buffer.extend(self.span.next());
         }
+        self.peek_buffer.front()
     }
 
     /// Retrieves the next [`SpannedToken`] in the parse stream, advancing the position in the stream forward.
@@ -127,14 +126,16 @@ impl<'a> ParseStream<'a> {
     }
 
     /// Returns a [`ParseError`] with the given `message`. If there is a next token in the stream,
-    /// its [`Span`] will be used.
+    /// its [`Span`] will be used. If the rest of the stream cannot be lexed, returns the lex error instead.
+    /// This takes the next token out of the stream.
     pub fn error(&mut self, message: impl Into<String>) -> ParseError {
-        match self.peek_token() {
-            Some(token) => ParseError::SpannedMessage {
+        match self.next_token() {
+            Ok(Some(token)) => ParseError::SpannedMessage {
                 message: message.into(),
-                token: token.clone().into(),
+                token: token.into(),
             },
-            None => ParseError::Message(message.into()),
+            Ok(None) => ParseError::Message(message.into()),
+            Err(error) => error.into(),
         }
     }
 
