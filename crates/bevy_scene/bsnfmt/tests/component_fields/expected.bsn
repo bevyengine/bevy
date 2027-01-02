@@ -1,0 +1,8 @@
+#Name
+Component::Named {
+    field_a: 1_000.0,
+    field_b: true,
+}
+Component::Tuple()
+Component::Tuple(3.0, false, 1..5, 0..=10)
+Component::Unit
